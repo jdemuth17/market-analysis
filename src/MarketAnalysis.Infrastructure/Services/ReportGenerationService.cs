@@ -165,6 +165,7 @@ public class ReportGenerationService : IReportGenerationService
                         PatternDetected = mlPred.TopFeatures.FirstOrDefault()?.Feature,
                         Direction = mlPred.Confidence >= 0.5 ? "Bullish" : "Bearish",
                         CurrentPrice = latestPrice!.Close,
+                        ScoringMethod = "ml_ensemble",
                         Reasoning = JsonSerializer.Serialize(mlReasoning),
                     });
                     continue;
@@ -195,6 +196,7 @@ public class ReportGenerationService : IReportGenerationService
                     PatternDetected = scores.topPattern,
                     Direction = scores.direction,
                     CurrentPrice = latestPrice!.Close,
+                    ScoringMethod = "legacy_weighted",
                     Reasoning = JsonSerializer.Serialize(reasoning),
                 });
             }

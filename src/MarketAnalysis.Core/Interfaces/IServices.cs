@@ -87,3 +87,15 @@ public interface IPredictionEvaluationService
     Task EvaluateAsync(CancellationToken cancellationToken = default);
     Task<DTOs.PredictionAccuracyDto> GetAccuracyAsync();
 }
+
+/// <summary>
+/// Tracks how scan picks performed afterwards (vs. a benchmark) and summarizes it as a scorecard.
+/// </summary>
+public interface IPickOutcomeService
+{
+    /// <summary>Fetches recent prices and fills in any pick returns that can now be measured.</summary>
+    Task<DTOs.PickOutcomeUpdateResult> UpdateOutcomesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Scorecard for picks ranked <paramref name="maxRank"/> or better from the last <paramref name="lookbackDays"/> days.</summary>
+    Task<DTOs.ScorecardDto> GetScorecardAsync(int maxRank = 10, int lookbackDays = 365);
+}

@@ -72,6 +72,7 @@ builder.Services.AddScoped<IMarketDataIngestionService, MarketDataIngestionServi
 builder.Services.AddScoped<IReportGenerationService, ReportGenerationService>();
 builder.Services.AddScoped<IDailyScanService, DailyScanService>();
 builder.Services.AddScoped<IPredictionEvaluationService, PredictionEvaluationService>();
+builder.Services.AddScoped<IPickOutcomeService, PickOutcomeService>();
 
 // ----- ML Retraining Service (reuses ML Service HTTP client) -----
 builder.Services.AddHttpClient<IMLRetrainingService, MLRetrainingService>(client =>
@@ -156,6 +157,13 @@ RecurringJob.AddOrUpdate<IPredictionEvaluationService>(
     "daily-prediction-eval",
     service => service.EvaluateAsync(CancellationToken.None),
     "0 19 * * *",
+    new RecurringJobOptions { TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time") });
+
+// Daily pick scorecard: 7:30 PM ET weekdays (after the scan) — measure how past picks did vs SPY
+RecurringJob.AddOrUpdate<IPickOutcomeService>(
+    "daily-pick-outcomes",
+    service => service.UpdateOutcomesAsync(CancellationToken.None),
+    "30 19 * * 1-5",
     new RecurringJobOptions { TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time") });
 
 app.MapRazorComponents<App>()

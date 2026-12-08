@@ -1,5 +1,6 @@
 using MarketAnalysis.Core.Entities;
 using MarketAnalysis.Core.Interfaces;
+using MarketAnalysis.Core.Scoring;
 using MarketAnalysis.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -37,6 +38,21 @@ public class PriceHistoryRepository : Repository<PriceHistory>, IPriceHistoryRep
             .ToListAsync();
 
         return latestPrices.ToDictionary(p => p.StockId);
+    }
+
+    public async Task<Dictionary<int, List<DailyClose>>> GetClosesForStocksAsync(IEnumerable<int> stockIds, DateOnly from)
+    {
+        var idList = stockIds.Distinct().ToList();
+        var rows = await _dbSet
+            .AsNoTracking()
+            .Where(p => idList.Contains(p.StockId) && p.Date >= from)
+            .OrderBy(p => p.StockId).ThenBy(p => p.Date)
+            .Select(p => new { p.StockId, p.Date, p.Close })
+            .ToListAsync();
+
+        return rows
+            .GroupBy(r => r.StockId)
+            .ToDictionary(g => g.Key, g => g.Select(r => new DailyClose(r.Date, r.Close)).ToList());
     }
 
     public async Task UpsertRangeAsync(int stockId, IEnumerable<PriceHistory> prices)

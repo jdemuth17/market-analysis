@@ -34,4 +34,23 @@ public class ScanReportRepository : Repository<ScanReport>, IScanReportRepositor
             .Include(r => r.Entries)
                 .ThenInclude(e => e.Stock)
             .FirstOrDefaultAsync(r => r.Id == reportId);
+
+    public async Task<List<ScanReportEntry>> GetEntriesMissingOutcomesAsync(DateOnly from) =>
+        await _db.ScanReportEntries
+            .Include(e => e.ScanReport)
+            .Include(e => e.Stock)
+            .Where(e => e.ScanReport.ReportDate >= from && e.Return30d == null)
+            .ToListAsync();
+
+    public async Task<List<ScanReportEntry>> GetEntriesWithOutcomesAsync(DateOnly from) =>
+        await _db.ScanReportEntries
+            .AsNoTracking()
+            .Include(e => e.ScanReport)
+            .Include(e => e.Stock)
+            .Where(e => e.ScanReport.ReportDate >= from && e.Return1d != null)
+            .ToListAsync();
+
+    public async Task<int> CountEntriesAwaitingOutcomeAsync(DateOnly from) =>
+        await _db.ScanReportEntries
+            .CountAsync(e => e.ScanReport.ReportDate >= from && e.Return1d == null);
 }

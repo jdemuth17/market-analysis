@@ -1,0 +1,288 @@
+@page "/scorecard"
+@using MarketAnalysis.Core.Scoring
+
+@inject IServiceScopeFactory ScopeFactory
+@inject NavigationManager Nav
+@inject ISnackbar Snackbar
+
+<PageTitle>Scorecard - Market Analysis</PageTitle>
+
+<div class="d-flex align-center flex-wrap mb-2" style="gap:12px">
+    <MudText Typo="Typo.h4" Class="mr-auto">Pick Scorecard</MudText>
+    <MudSelect T="int" Label="Picks counted" Value="_maxRank" ValueChanged="OnMaxRankChanged"
+               Dense="true" Variant="Variant.Outlined" Style="min-width:150px">
+        <MudSelectItem Value="5">Top 5 per report</MudSelectItem>
+        <MudSelectItem Value="10">Top 10 per report</MudSelectItem>
+        <MudSelectItem Value="25">Top 25 per report</MudSelectItem>
+        <MudSelectItem Value="50">All 50 per report</MudSelectItem>
+    </MudSelect>
+    <MudSwitch T="bool" @bind-Value="_showAllHorizons" Color="Color.Primary" Label="Show all horizons" />
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Refresh"
+               OnClick="UpdateOutcomes" Disabled="_updating">
+        @if (_updating) { <MudProgressCircular Size="Size.Small" Indeterminate="true" Class="mr-2" /> }
+        Update outcomes now
+    </MudButton>
+</div>
+
+<MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-4">
+    How the scanner's picks actually did. Each pick is bought at the close on its report date and
+    measured close-to-close after 1, 5, 10 and 30 trading days, next to @(_data?.BenchmarkTicker ?? "SPY")
+    over the same days. Outcomes update automatically each weekday evening.
+</MudText>
+
+@if (_loading)
+{
+    <MudProgressLinear Color="Color.Primary" Indeterminate="true" />
+}
+else if (_data is null)
+{
+    <MudAlert Severity="Severity.Error">Could not load the scorecard.</MudAlert>
+}
+else if (_data.PicksMeasured == 0)
+{
+    <MudAlert Severity="Severity.Info">
+        No pick has a measured outcome yet.
+        @if (_data.PicksAwaitingFirstOutcome > 0)
+        {
+            <span>@_data.PicksAwaitingFirstOutcome picks are waiting for their first trading day to pass. Results appear the day after a scan.</span>
+        }
+        else
+        {
+            <span>Run a scan to generate picks; their results appear from the next trading day.</span>
+        }
+    </MudAlert>
+}
+else
+{
+    <MudGrid Class="mb-4">
+        <MudItem xs="12" sm="4">
+            <MudPaper Class="pa-3" Elevation="1">
+                <MudText Typo="Typo.caption">Picks measured</MudText>
+                <MudText Typo="Typo.h6">@_data.PicksMeasured</MudText>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" sm="4">
+            <MudPaper Class="pa-3" Elevation="1">
+                <MudText Typo="Typo.caption">Waiting for first result</MudText>
+                <MudText Typo="Typo.h6">@_data.PicksAwaitingFirstOutcome</MudText>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" sm="4">
+            <MudPaper Class="pa-3" Elevation="1">
+                <MudText Typo="Typo.caption">Since</MudText>
+                <MudText Typo="Typo.h6">@_data.From.ToString("MMM d, yyyy")</MudText>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+
+    @if (VisibleRows.Any(r => r.ScanDays < MinScanDays))
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+            Rows marked "early" cover fewer than @MinScanDays scan days. Picks made on the same day tend to move
+            together, so treat those numbers as noise until more days build up.
+        </MudAlert>
+    }
+
+    <MudPaper Elevation="1" Class="mb-6">
+        <MudSimpleTable Dense="true" Hover="true" Striped="true">
+            <thead>
+                <tr>
+                    <th>Report</th>
+                    <th>Scoring</th>
+                    <th>Held for</th>
+                    <th style="text-align:right">Picks</th>
+                    <th style="text-align:right">Scan days</th>
+                    <th style="text-align:right">Avg return</th>
+                    <th style="text-align:right">Median</th>
+                    <th style="text-align:right">@_data.BenchmarkTicker avg</th>
+                    <th style="text-align:right">Avg vs @_data.BenchmarkTicker</th>
+                    <th style="text-align:right">Went up</th>
+                    <th style="text-align:right">Beat @_data.BenchmarkTicker</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in VisibleRows)
+                {
+                    <tr>
+                        <td>@CategoryName(row.Category)</td>
+                        <td>@MethodName(row.ScoringMethod)</td>
+                        <td>
+                            @HorizonLabel(row.HorizonDays)
+                            @if (_showAllHorizons && row.IsPrimaryHorizon)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ml-1">target</MudChip>
+                            }
+                        </td>
+                        <td style="text-align:right">@row.Picks</td>
+                        <td style="text-align:right">
+                            @row.ScanDays
+                            @if (row.ScanDays < MinScanDays)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Text">early</MudChip>
+                            }
+                        </td>
+                        <td style="text-align:right">@Pct(row.AvgReturn)</td>
+                        <td style="text-align:right">@Pct(row.MedianReturn)</td>
+                        <td style="text-align:right">@Pct(row.AvgBenchmarkReturn)</td>
+                        <td style="text-align:right">
+                            <MudText Typo="Typo.body2" Color="@SignColor(row.AvgExcessReturn)"><strong>@Pct(row.AvgExcessReturn, signed: true)</strong></MudText>
+                        </td>
+                        <td style="text-align:right">@row.WinRate.ToString("P0")</td>
+                        <td style="text-align:right">
+                            <MudText Typo="Typo.body2" Color="@(row.BeatBenchmarkRate > 0.5 ? Color.Success : row.BeatBenchmarkRate < 0.5 ? Color.Error : Color.Default)">
+                                @row.BeatBenchmarkRate.ToString("P0")
+                            </MudText>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+    </MudPaper>
+
+    <MudText Typo="Typo.h6" Class="mb-2">Recent picks</MudText>
+    <MudPaper Elevation="1">
+        <MudSimpleTable Dense="true" Hover="true" Striped="true">
+            <thead>
+                <tr>
+                    <th>Date</th>
+                    <th>Report</th>
+                    <th>#</th>
+                    <th>Ticker</th>
+                    <th>Scoring</th>
+                    @foreach (var h in PickOutcomeCalculator.Horizons)
+                    {
+                        <th style="text-align:right">@HorizonLabel(h) vs @_data.BenchmarkTicker</th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var pick in _data.RecentPicks)
+                {
+                    <tr style="cursor:pointer" @onclick="() => GoToStock(pick.Ticker)">
+                        <td>@pick.ReportDate.ToString("MMM d")</td>
+                        <td>@CategoryName(pick.Category)</td>
+                        <td>@pick.Rank</td>
+                        <td><strong>@pick.Ticker</strong></td>
+                        <td>@MethodName(pick.ScoringMethod)</td>
+                        @foreach (var h in PickOutcomeCalculator.Horizons)
+                        {
+                            var outcome = pick.At(h);
+                            <td style="text-align:right">
+                                @if (outcome is { } o)
+                                {
+                                    <span title="@OutcomeTooltip(o.stock, o.benchmark)">
+                                        <MudText Typo="Typo.body2" Color="@SignColor(o.stock - o.benchmark)" Inline="true">
+                                            @Pct(o.stock - o.benchmark, signed: true)
+                                        </MudText>
+                                    </span>
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.body2" Inline="true" Style="opacity:0.5">pending</MudText>
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+    </MudPaper>
+    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-2 d-block">
+        Figures are the pick's return minus @_data.BenchmarkTicker's over the same days. Hover for both. Excludes trading costs.
+    </MudText>
+}
+
+@code {
+    private const int MinScanDays = 20;
+
+    private ScorecardDto? _data;
+    private bool _loading = true;
+    private bool _updating;
+    private int _maxRank = 10;
+    private bool _showAllHorizons;
+
+    private IEnumerable<ScorecardRow> VisibleRows =>
+        (_data?.Rows ?? new()).Where(r => _showAllHorizons || r.IsPrimaryHorizon);
+
+    protected override async Task OnInitializedAsync() => await Load();
+
+    private async Task OnMaxRankChanged(int value)
+    {
+        _maxRank = value;
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        _loading = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var service = scope.ServiceProvider.GetRequiredService<IPickOutcomeService>();
+            _data = await service.GetScorecardAsync(_maxRank);
+        }
+        catch (Exception ex)
+        {
+            _data = null;
+            Snackbar.Add($"Error loading scorecard: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task UpdateOutcomes()
+    {
+        _updating = true;
+        try
+        {
+            using var scope = ScopeFactory.CreateScope();
+            var service = scope.ServiceProvider.GetRequiredService<IPickOutcomeService>();
+            var result = await service.UpdateOutcomesAsync();
+            if (result.Skipped)
+                Snackbar.Add(result.Message ?? "Update skipped.", Severity.Warning);
+            else
+                Snackbar.Add(result.Message ?? $"Checked {result.EntriesChecked} picks, {result.EntriesUpdated} gained new results.",
+                    result.Message is null ? Severity.Success : Severity.Info);
+            await Load();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Update failed: {ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _updating = false;
+        }
+    }
+
+    private void GoToStock(string ticker) => Nav.NavigateTo($"/stock/{ticker}");
+
+    private string OutcomeTooltip(double stock, double benchmark) =>
+        $"Stock {Pct(stock, signed: true)}, {_data?.BenchmarkTicker} {Pct(benchmark, signed: true)}";
+
+    private static string Pct(double value, bool signed = false) =>
+        (signed && value > 0 ? "+" : "") + value.ToString("P1");
+
+    private static Color SignColor(double value) =>
+        value > 0 ? Color.Success : value < 0 ? Color.Error : Color.Default;
+
+    private static string HorizonLabel(int days) => days == 1 ? "1 day" : $"{days} days";
+
+    private static string MethodName(string method) => method switch
+    {
+        "legacy_weighted" => "Formula",
+        "ml_ensemble" => "ML model",
+        _ => "Unknown",
+    };
+
+    private static string CategoryName(ReportCategory category) => category switch
+    {
+        ReportCategory.DayTrade => "Day Trade",
+        ReportCategory.SwingTrade => "Swing Trade",
+        ReportCategory.ShortTermHold => "Short-Term Hold",
+        ReportCategory.LongTermHold => "Long-Term Hold",
+        _ => category.ToString(),
+    };
+}

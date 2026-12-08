@@ -17,7 +17,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.25")
+                .HasAnnotation("ProductVersion", "8.0.34")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -259,7 +259,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                         {
                             Id = 1,
                             IsEnabled = false,
-                            LastRefreshedUtc = new DateTime(2026, 4, 16, 17, 37, 18, 870, DateTimeKind.Utc).AddTicks(3875),
+                            LastRefreshedUtc = new DateTime(2026, 12, 8, 17, 20, 58, 526, DateTimeKind.Utc).AddTicks(2268),
                             Name = "S&P 500",
                             Tickers = new string[0]
                         },
@@ -267,7 +267,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                         {
                             Id = 2,
                             IsEnabled = false,
-                            LastRefreshedUtc = new DateTime(2026, 4, 16, 17, 37, 18, 870, DateTimeKind.Utc).AddTicks(3877),
+                            LastRefreshedUtc = new DateTime(2026, 12, 8, 17, 20, 58, 526, DateTimeKind.Utc).AddTicks(2273),
                             Name = "NASDAQ 100",
                             Tickers = new string[0]
                         });
@@ -358,6 +358,18 @@ namespace MarketAnalysis.Infrastructure.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<double?>("BenchmarkReturn10d")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("BenchmarkReturn1d")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("BenchmarkReturn30d")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("BenchmarkReturn5d")
+                        .HasColumnType("double precision");
+
                     b.Property<double>("CompositeScore")
                         .HasColumnType("double precision");
 
@@ -367,8 +379,14 @@ namespace MarketAnalysis.Infrastructure.Migrations
                     b.Property<string>("Direction")
                         .HasColumnType("text");
 
+                    b.Property<DateOnly?>("EntryDate")
+                        .HasColumnType("date");
+
                     b.Property<double>("FundamentalScore")
                         .HasColumnType("double precision");
+
+                    b.Property<DateTime?>("OutcomeUpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("PatternDetected")
                         .HasColumnType("text");
@@ -380,8 +398,23 @@ namespace MarketAnalysis.Infrastructure.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
+                    b.Property<double?>("Return10d")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("Return1d")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("Return30d")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("Return5d")
+                        .HasColumnType("double precision");
+
                     b.Property<int>("ScanReportId")
                         .HasColumnType("integer");
+
+                    b.Property<string>("ScoringMethod")
+                        .HasColumnType("text");
 
                     b.Property<double>("SentimentScore")
                         .HasColumnType("double precision");
@@ -626,7 +659,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                         new
                         {
                             Id = 1,
-                            CreatedAtUtc = new DateTime(2026, 4, 16, 17, 37, 18, 870, DateTimeKind.Utc).AddTicks(3695),
+                            CreatedAtUtc = new DateTime(2026, 12, 8, 17, 20, 58, 526, DateTimeKind.Utc).AddTicks(2046),
                             EnabledCategories = new[] { "DayTrade", "SwingTrade", "ShortTermHold", "LongTermHold" },
                             EnabledIndicators = new[] { "RSI14", "MACD", "SMA50", "SMA200", "BollingerBands", "ATR", "OBV" },
                             EnabledPatterns = new[] { "DoubleTop", "DoubleBottom", "HeadAndShoulders", "InverseHeadAndShoulders", "BullFlag", "BearFlag", "AscendingTriangle", "DescendingTriangle", "SymmetricalTriangle", "RisingWedge", "FallingWedge", "Pennant", "CupAndHandle" },
@@ -643,7 +676,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                             PriceRangeMin = 5m,
                             SentimentWeight = 0.25,
                             TechnicalWeight = 0.40000000000000002,
-                            UpdatedAtUtc = new DateTime(2026, 4, 16, 17, 37, 18, 870, DateTimeKind.Utc).AddTicks(3697),
+                            UpdatedAtUtc = new DateTime(2026, 12, 8, 17, 20, 58, 526, DateTimeKind.Utc).AddTicks(2047),
                             UseMlScoring = false
                         });
                 });

@@ -27,6 +27,8 @@ public interface IPriceHistoryRepository : IRepository<PriceHistory>
     Task<List<PriceHistory>> GetByStockAndDateRangeAsync(int stockId, DateOnly from, DateOnly to);
     Task<PriceHistory?> GetLatestAsync(int stockId);
     Task<Dictionary<int, PriceHistory>> GetLatestForStocksAsync(IEnumerable<int> stockIds);
+    /// <summary>Daily closes on or after <paramref name="from"/>, per stock, sorted by date ascending.</summary>
+    Task<Dictionary<int, List<Scoring.DailyClose>>> GetClosesForStocksAsync(IEnumerable<int> stockIds, DateOnly from);
     Task UpsertRangeAsync(int stockId, IEnumerable<PriceHistory> prices);
 }
 
@@ -60,6 +62,12 @@ public interface IScanReportRepository : IRepository<ScanReport>
     Task<ScanReport?> GetLatestByCategoryAsync(Enums.ReportCategory category);
     Task<List<ScanReport>> GetRecentAsync(int limit = 20);
     Task<ScanReport?> GetWithEntriesAsync(int reportId);
+    /// <summary>Entries from reports dated on or after <paramref name="from"/> that are missing at least one outcome. Tracked, with ScanReport and Stock loaded.</summary>
+    Task<List<ScanReportEntry>> GetEntriesMissingOutcomesAsync(DateOnly from);
+    /// <summary>Entries from reports dated on or after <paramref name="from"/> with at least the 1-day outcome. Read-only, with ScanReport and Stock loaded.</summary>
+    Task<List<ScanReportEntry>> GetEntriesWithOutcomesAsync(DateOnly from);
+    /// <summary>Number of entries from reports dated on or after <paramref name="from"/> that have no outcome yet.</summary>
+    Task<int> CountEntriesAwaitingOutcomeAsync(DateOnly from);
 }
 
 public interface IWatchListRepository : IRepository<WatchList>

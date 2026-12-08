@@ -398,3 +398,22 @@ public record PredictionAccuracyDto(
     double AvgConfidence,
     double HighConfidenceAccuracy
 );
+
+// ===== Pick Scorecard =====
+
+public record PickOutcomeUpdateResult(
+    int EntriesChecked,
+    int EntriesUpdated,
+    bool Skipped,
+    string? Message
+);
+
+public record ScorecardDto(
+    string BenchmarkTicker,
+    DateOnly From,
+    int MaxRank,
+    int PicksMeasured,
+    int PicksAwaitingFirstOutcome,
+    List<Scoring.ScorecardRow> Rows,
+    List<Scoring.PickOutcome> RecentPicks
+);
