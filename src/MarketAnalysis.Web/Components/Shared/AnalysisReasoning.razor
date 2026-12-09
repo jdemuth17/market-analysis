@@ -12,15 +12,37 @@
             <!-- Scoring Method -->
             <MudItem xs="12">
                 <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">
-                    Analysis Method: <strong>@GetVal("scoringMethod")</strong>
+                    Ranked by: <strong>@MethodName(GetVal("scoringMethod"))</strong>
                 </MudAlert>
             </MudItem>
+
+            @if (IsMl && ReasoningDict.ContainsKey("mlTarget"))
+            {
+                <MudItem xs="12">
+                    <MudText Typo="Typo.body2">
+                        The ML model looks for stocks likely to make @GetVal("mlTarget").
+                        This stock scored <strong>@GetDouble("mlScore").ToString("F1")</strong>;
+                        stocks need @GetDouble("mlThreshold").ToString("F1") to be listed.
+                    </MudText>
+                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                        The score ranks stocks against each other. It is not a percent chance, and the model makes
+                        no bearish calls. See the Scorecard for how its picks have actually done.
+                    </MudText>
+                    <MudText Typo="Typo.caption" Class="d-block mt-1">
+                        XGBoost @GetDouble("xgboostScore").ToString("F1")
+                        @if (ReasoningDict.ContainsKey("lstmScore"))
+                        {
+                            <span> · LSTM @GetDouble("lstmScore").ToString("F1")</span>
+                        }
+                    </MudText>
+                </MudItem>
+            }
 
             <!-- ML Drivers if applicable -->
             @if (ReasoningDict.ContainsKey("topDrivers"))
             {
                 <MudItem xs="12">
-                    <MudText Typo="Typo.subtitle2" Class="mb-2">Key ML Drivers</MudText>
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">What moved the ML score most</MudText>
                     @foreach (var driver in GetList("topDrivers"))
                     {
                         <MudText Typo="Typo.body2" Class="ml-4">• @driver</MudText>
@@ -45,7 +67,9 @@
                 </MudItem>
             }
 
-            <!-- Scores -->
+            <!-- Scores (older ML entries did not record the formula components) -->
+            @if (ReasoningDict.ContainsKey("technicalScore"))
+            {
             <MudItem xs="12" md="4">
                 <MudText Typo="Typo.caption">Technical Evidence</MudText>
                 <MudProgressLinear Color="Color.Info" Value="@GetDouble("technicalScore")" Class="my-1" />
@@ -61,12 +85,22 @@
                 <MudProgressLinear Color="Color.Secondary" Value="@GetDouble("sentimentScore")" Class="my-1" />
                 <MudText Typo="Typo.body2">@GetDouble("sentimentScore").ToString("F1")/100</MudText>
             </MudItem>
+            }
         </MudGrid>
     }
 </MudPaper>
 
 @code {
     [Parameter] public Dictionary<string, object>? ReasoningDict { get; set; }
+
+    private bool IsMl => GetVal("scoringMethod") == "ml_ensemble";
+
+    private static string MethodName(string method) => method switch
+    {
+        "ml_ensemble" => "ML model (XGBoost + LSTM)",
+        "legacy_weighted" => "Formula (technical + fundamental + sentiment)",
+        _ => method,
+    };
 
     private string GetVal(string key) => ReasoningDict?.GetValueOrDefault(key)?.ToString() ?? "N/A";
 

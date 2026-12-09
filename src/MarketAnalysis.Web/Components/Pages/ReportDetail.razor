@@ -57,11 +57,22 @@ else if (_report is not null)
                     </MudChip>
                 </CellTemplate>
             </PropertyColumn>
-            <PropertyColumn Property="x => x.TechnicalScore" Title="Technical" Format="F1" />
-            <PropertyColumn Property="x => x.FundamentalScore" Title="Fundamental" Format="F1" />
-            <PropertyColumn Property="x => x.SentimentScore" Title="Sentiment" Format="F1" />
+            <PropertyColumn Property="x => x.TechnicalScore" Title="Technical">
+                <CellTemplate>@ComponentScore(context.Item, context.Item.TechnicalScore)</CellTemplate>
+            </PropertyColumn>
+            <PropertyColumn Property="x => x.FundamentalScore" Title="Fundamental">
+                <CellTemplate>@ComponentScore(context.Item, context.Item.FundamentalScore)</CellTemplate>
+            </PropertyColumn>
+            <PropertyColumn Property="x => x.SentimentScore" Title="Sentiment">
+                <CellTemplate>@ComponentScore(context.Item, context.Item.SentimentScore)</CellTemplate>
+            </PropertyColumn>
             <PropertyColumn Property="x => x.PatternDetected" Title="Pattern" />
-            <PropertyColumn Property="x => x.Direction" Title="Direction">
+            <PropertyColumn Property="x => x.ScoringMethod" Title="Ranked by">
+                <CellTemplate>
+                    @(context.Item.ScoringMethod == "ml_ensemble" ? "ML model" : context.Item.ScoringMethod == "legacy_weighted" ? "Formula" : "-")
+                </CellTemplate>
+            </PropertyColumn>
+            <PropertyColumn Property="x => x.Direction" Title="Pattern direction">
                 <CellTemplate>
                     @if (context.Item.Direction == "Bullish")
                     {
@@ -106,6 +117,13 @@ else
     private List<BreadcrumbItem> _breadcrumbs = new();
 
 
+
+    // ML entries saved before the component scores were recorded hold model outputs in these
+    // columns; there is no real technical/fundamental/sentiment value to show for them.
+    private static string ComponentScore(ScanReportEntryDto item, double value) =>
+        item.ScoringMethod == "ml_ensemble" && item.Reasoning?.ContainsKey("technicalScore") != true
+            ? "–"
+            : value.ToString("F1");
 
     protected override async Task OnParametersSetAsync()
     {
@@ -153,7 +171,8 @@ else
                         e.CompositeScore, e.TechnicalScore, e.FundamentalScore, e.SentimentScore,
                         e.Rank, e.PatternDetected, e.Direction, 
                         string.IsNullOrEmpty(e.Reasoning) ? new() : 
-                        System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(e.Reasoning))).ToList();
+                        System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(e.Reasoning),
+                        e.ScoringMethod)).ToList();
 
                     _report = new ScanReportDto(full.Id, full.ReportDate, full.Category,
                         full.GeneratedAtUtc, full.TotalStocksScanned, full.TotalMatches, entries);

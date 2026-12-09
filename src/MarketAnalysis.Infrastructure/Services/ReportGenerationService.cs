@@ -3,9 +3,15 @@ using MarketAnalysis.Core.DTOs;
 using MarketAnalysis.Core.Entities;
 using MarketAnalysis.Core.Enums;
 using MarketAnalysis.Core.Interfaces;
+using MarketAnalysis.Core.Scoring;
 using Microsoft.Extensions.Logging;
 
 namespace MarketAnalysis.Infrastructure.Services;
+
+/// <summary>The formula's component scores for one stock in one category.</summary>
+internal record struct FormulaScores(
+    double composite, double technical, double fundamental, double sentiment,
+    string? topPattern, string? direction, Dictionary<string, string> details);
 
 public class ReportGenerationService : IReportGenerationService
 {
@@ -138,41 +144,22 @@ public class ReportGenerationService : IReportGenerationService
 
             foreach (var (stock, latestPrice, fundamental, signals, sentiment) in filteredStocks)
             {
+                // Formula components are computed for every pick, so the Technical / Fundamental /
+                // Sentiment columns and the pattern always mean the same thing, whichever method ranks it.
+                var scores = ScoreForCategory(category, latestPrice!, fundamental, signals, sentiment, config);
+
                 // Check for ML prediction first
                 if (mlPredictions != null &&
                     mlPredictions.TryGetValue((stock.Ticker, category), out var mlPred))
                 {
-                    if (mlPred.EnsembleScore < (mlPred.OptimalThreshold ?? 30)) continue; // Minimum threshold
+                    var threshold = mlPred.OptimalThreshold ?? 30;
+                    if (mlPred.EnsembleScore < threshold) continue; // Below the calibrated cut-off
 
-                    var mlReasoning = new Dictionary<string, object>
-                    {
-                        ["scoringMethod"] = "ml_ensemble",
-                        ["xgboostScore"] = mlPred.XgboostScore,
-                        ["lstmScore"] = mlPred.LstmScore ?? 0,
-                        ["ensembleScore"] = mlPred.EnsembleScore,
-                        ["modelConfidence"] = mlPred.Confidence,
-                        ["topDrivers"] = mlPred.TopFeatures.Select(f =>
-                            $"{f.Feature} (value={f.Value:F2}) contributed {f.Impact:+0.0;-0.0} points").ToList(),
-                    };
-
-                    entries.Add(new ScanReportEntry
-                    {
-                        StockId = stock.Id,
-                        CompositeScore = mlPred.EnsembleScore,
-                        TechnicalScore = mlPred.XgboostScore, // XGBoost as technical proxy
-                        FundamentalScore = mlPred.LstmScore ?? mlPred.XgboostScore,
-                        SentimentScore = mlPred.Confidence * 100,
-                        PatternDetected = mlPred.TopFeatures.FirstOrDefault()?.Feature,
-                        Direction = mlPred.Confidence >= 0.5 ? "Bullish" : "Bearish",
-                        CurrentPrice = latestPrice!.Close,
-                        ScoringMethod = "ml_ensemble",
-                        Reasoning = JsonSerializer.Serialize(mlReasoning),
-                    });
+                    entries.Add(CreateMlEntry(category, stock, latestPrice!, mlPred, threshold, scores));
                     continue;
                 }
 
                 // Legacy scoring path
-                var scores = ScoreForCategory(category, stock, latestPrice!, fundamental, signals, sentiment, config);
                 if (scores.composite < 30) continue; // Minimum threshold
 
                 var reasoning = new Dictionary<string, object>
@@ -308,10 +295,49 @@ public class ReportGenerationService : IReportGenerationService
         return reports;
     }
 
-    private (double composite, double technical, double fundamental, double sentiment,
-        string? topPattern, string? direction, Dictionary<string, string> details)
-        ScoreForCategory(
-            ReportCategory category, Stock stock, PriceHistory latestPrice,
+    /// <summary>
+    /// Builds a report entry ranked by the ML ensemble. The ensemble score orders the picks; the
+    /// component scores, pattern and pattern direction come from the formula so they stay meaningful.
+    /// The ML models only estimate upside (a rise past a set gain), so they say nothing about direction.
+    /// </summary>
+    internal static ScanReportEntry CreateMlEntry(
+        ReportCategory category, Stock stock, PriceHistory latestPrice,
+        MLStockPredictionDto mlPred, double threshold, FormulaScores scores)
+    {
+        var reasoning = new Dictionary<string, object>
+        {
+            ["scoringMethod"] = "ml_ensemble",
+            ["mlScore"] = mlPred.EnsembleScore,
+            ["mlThreshold"] = threshold,
+            ["mlTarget"] = MlTarget.Describe(category),
+            ["xgboostScore"] = mlPred.XgboostScore,
+            ["technicalScore"] = scores.technical,
+            ["fundamentalScore"] = scores.fundamental,
+            ["sentimentScore"] = scores.sentiment,
+            ["topPattern"] = scores.topPattern ?? "None",
+            ["direction"] = scores.direction ?? "None",
+            ["topDrivers"] = mlPred.TopFeatures.Select(f => FormattableString.Invariant(
+                $"{f.Feature} {(f.Impact >= 0 ? "raised" : "lowered")} the score (SHAP {f.Impact:+0.00;-0.00}, normalized value {f.Value:0.00})")).ToList(),
+        };
+        if (mlPred.LstmScore is { } lstm) reasoning["lstmScore"] = lstm;
+
+        return new ScanReportEntry
+        {
+            StockId = stock.Id,
+            CompositeScore = mlPred.EnsembleScore,
+            TechnicalScore = scores.technical,
+            FundamentalScore = scores.fundamental,
+            SentimentScore = scores.sentiment,
+            PatternDetected = scores.topPattern,
+            Direction = scores.direction,
+            CurrentPrice = latestPrice.Close,
+            ScoringMethod = "ml_ensemble",
+            Reasoning = JsonSerializer.Serialize(reasoning),
+        };
+    }
+
+    internal static FormulaScores ScoreForCategory(
+            ReportCategory category, PriceHistory latestPrice,
             FundamentalSnapshot? fundamental, List<TechnicalSignal> signals,
             List<SentimentScore> sentiment, UserScanConfig config)
     {
@@ -342,7 +368,7 @@ public class ReportGenerationService : IReportGenerationService
                 break;
         }
 
-        return (
+        return new FormulaScores(
             Math.Round(composite, 2),
             Math.Round(techScore, 2),
             Math.Round(fundScore, 2),
@@ -353,7 +379,7 @@ public class ReportGenerationService : IReportGenerationService
         );
     }
 
-    private double ScoreTechnical(ReportCategory category, PriceHistory latestPrice, List<TechnicalSignal> signals)
+    private static double ScoreTechnical(ReportCategory category, PriceHistory latestPrice, List<TechnicalSignal> signals)
     {
         double score = 0;
         if (!signals.Any()) return 20; // Base score for no signals
@@ -399,7 +425,7 @@ public class ReportGenerationService : IReportGenerationService
         return Math.Min(score, 100);
     }
 
-    private double ScoreFundamental(ReportCategory category, FundamentalSnapshot? fundamental)
+    private static double ScoreFundamental(ReportCategory category, FundamentalSnapshot? fundamental)
     {
         if (fundamental is null) return 30; // Neutral if no data
 
@@ -432,7 +458,7 @@ public class ReportGenerationService : IReportGenerationService
         return score;
     }
 
-    private double ScoreSentiment(List<SentimentScore> sentiment, int minSampleSize)
+    private static double ScoreSentiment(List<SentimentScore> sentiment, int minSampleSize)
     {
         if (!sentiment.Any()) return 50; // Neutral if no data
 

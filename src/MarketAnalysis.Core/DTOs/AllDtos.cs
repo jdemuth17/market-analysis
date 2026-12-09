@@ -159,7 +159,8 @@ public record ScanReportEntryDto(
     int Rank,
     string? PatternDetected = null,
     string? Direction = null,
-    Dictionary<string, object>? Reasoning = null
+    Dictionary<string, object>? Reasoning = null,
+    string? ScoringMethod = null
 );
 
 public record ScanReportSummaryDto(

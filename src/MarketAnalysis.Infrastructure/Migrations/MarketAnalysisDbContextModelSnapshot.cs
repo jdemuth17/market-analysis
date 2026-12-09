@@ -259,7 +259,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                         {
                             Id = 1,
                             IsEnabled = false,
-                            LastRefreshedUtc = new DateTime(2026, 12, 8, 17, 20, 58, 526, DateTimeKind.Utc).AddTicks(2268),
+                            LastRefreshedUtc = new DateTime(2026, 12, 9, 20, 57, 4, 909, DateTimeKind.Utc).AddTicks(3453),
                             Name = "S&P 500",
                             Tickers = new string[0]
                         },
@@ -267,7 +267,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                         {
                             Id = 2,
                             IsEnabled = false,
-                            LastRefreshedUtc = new DateTime(2026, 12, 8, 17, 20, 58, 526, DateTimeKind.Utc).AddTicks(2273),
+                            LastRefreshedUtc = new DateTime(2026, 12, 9, 20, 57, 4, 909, DateTimeKind.Utc).AddTicks(3460),
                             Name = "NASDAQ 100",
                             Tickers = new string[0]
                         });
@@ -659,7 +659,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                         new
                         {
                             Id = 1,
-                            CreatedAtUtc = new DateTime(2026, 12, 8, 17, 20, 58, 526, DateTimeKind.Utc).AddTicks(2046),
+                            CreatedAtUtc = new DateTime(2026, 12, 9, 20, 57, 4, 909, DateTimeKind.Utc).AddTicks(3164),
                             EnabledCategories = new[] { "DayTrade", "SwingTrade", "ShortTermHold", "LongTermHold" },
                             EnabledIndicators = new[] { "RSI14", "MACD", "SMA50", "SMA200", "BollingerBands", "ATR", "OBV" },
                             EnabledPatterns = new[] { "DoubleTop", "DoubleBottom", "HeadAndShoulders", "InverseHeadAndShoulders", "BullFlag", "BearFlag", "AscendingTriangle", "DescendingTriangle", "SymmetricalTriangle", "RisingWedge", "FallingWedge", "Pennant", "CupAndHandle" },
@@ -676,7 +676,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                             PriceRangeMin = 5m,
                             SentimentWeight = 0.25,
                             TechnicalWeight = 0.40000000000000002,
-                            UpdatedAtUtc = new DateTime(2026, 12, 8, 17, 20, 58, 526, DateTimeKind.Utc).AddTicks(2047),
+                            UpdatedAtUtc = new DateTime(2026, 12, 9, 20, 57, 4, 909, DateTimeKind.Utc).AddTicks(3165),
                             UseMlScoring = false
                         });
                 });
