@@ -66,8 +66,10 @@ public class MLRetrainingService : IMLRetrainingService
 
             // Step 2: Trigger backfill (refreshes training data)
             UpdateStatus(true, "Backfilling Data");
-            _logger.LogInformation("Step 1/3: Triggering data backfill...");
-            var backfillPayload = new { phases = new[] { "prices", "technicals", "fundamentals", "labels" } };
+            _logger.LogInformation("Step 1/4: Triggering data backfill...");
+            // No "fundamentals" phase: the models don't use fundamental features (Yahoo has no history
+            // for them), and the daily scan collects fundamentals for formula scoring itself.
+            var backfillPayload = new { phases = new[] { "prices", "technicals", "labels" } };
             var backfillResp = await _http.PostAsJsonAsync("/api/ml/backfill", backfillPayload, JsonOpts, cancellationToken);
             backfillResp.EnsureSuccessStatusCode();
 
@@ -82,7 +84,7 @@ public class MLRetrainingService : IMLRetrainingService
             // Step 3: Trigger training
             cancellationToken.ThrowIfCancellationRequested();
             UpdateStatus(true, "Training Models");
-            _logger.LogInformation("Step 2/3: Triggering model training for [{Models}]...", string.Join(", ", models));
+            _logger.LogInformation("Step 2/4: Triggering model training for [{Models}]...", string.Join(", ", models));
             var trainPayload = new { models };
             var trainResp = await _http.PostAsJsonAsync("/api/ml/train", trainPayload, JsonOpts, cancellationToken);
             trainResp.EnsureSuccessStatusCode();
@@ -95,9 +97,20 @@ public class MLRetrainingService : IMLRetrainingService
             // Poll until training completes
             await PollJobAsync($"/api/ml/train/{trainJobId}/status", "Training", cancellationToken);
 
-            // Step 4: Finalize
+            // Step 4: Recalculate decision thresholds for the new models (the old cut-offs
+            // belong to the previous models' score scale)
+            cancellationToken.ThrowIfCancellationRequested();
+            UpdateStatus(true, "Calibrating Thresholds");
+            _logger.LogInformation("Step 3/4: Recalculating decision thresholds...");
+            var calResp = await _http.PostAsync("/api/ml/calibrate", null, cancellationToken);
+            calResp.EnsureSuccessStatusCode();
+            var calResult = await calResp.Content.ReadFromJsonAsync<JobResponse>(JsonOpts, cancellationToken);
+            UpdateStatus(true, "Calibrating Thresholds", calResult!.JobId);
+            await PollJobAsync($"/api/ml/calibrate/{calResult.JobId}/status", "Calibration", cancellationToken);
+
+            // Step 5: Finalize
             UpdateStatus(true, "Finalizing");
-            _logger.LogInformation("Step 3/3: Checking model status...");
+            _logger.LogInformation("Step 4/4: Checking model status...");
             try
             {
                 var monitorResp = await _http.GetAsync("/api/ml/monitor", cancellationToken);

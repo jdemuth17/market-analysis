@@ -21,6 +21,8 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import TimeSeriesSplit
 
+from app.models.splits import purged_time_split, purged_walk_forward_folds
+
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -40,12 +42,16 @@ class XGBoostScorer:
         X: pd.DataFrame,
         y_class: pd.Series,
         y_reg: Optional[pd.Series] = None,
+        dates: Optional[pd.Series] = None,
+        gap_days: int = 0,
     ) -> dict:
         """
         Train the XGBoost classifier with walk-forward validation.
 
-        Uses TimeSeriesSplit (5 folds) for cross-validation, then trains
-        a final model on 80% of data and evaluates on the last 20%.
+        With `dates` (one per row), cross-validation folds and the final train/validation
+        split are made on trading dates, with `gap_days` trading days dropped between the
+        training and validation sides so no training label overlaps the validation period.
+        Without `dates`, falls back to row-order splits (TimeSeriesSplit, last 20%).
 
         Returns metrics dict with AUC, precision, recall, F1, and CV scores.
         """
@@ -57,10 +63,18 @@ class XGBoostScorer:
         scale_pos = n_neg / max(n_pos, 1)
 
         # Walk-forward cross-validation
-        tscv = TimeSeriesSplit(n_splits=5)
+        if dates is not None:
+            folds = purged_walk_forward_folds(dates, n_splits=5, gap_days=gap_days)
+            train_mask, val_mask = purged_time_split(
+                dates, val_fraction=settings.validation_fraction, gap_days=gap_days)
+        else:
+            folds = list(TimeSeriesSplit(n_splits=5).split(X))
+            split_idx = int(len(X) * 0.8)
+            train_mask = np.arange(len(X)) < split_idx
+            val_mask = ~train_mask
         cv_aucs = []
 
-        for fold, (train_idx, val_idx) in enumerate(tscv.split(X)):
+        for fold, (train_idx, val_idx) in enumerate(folds):
             X_fold_train = X.iloc[train_idx]
             y_fold_train = y_class.iloc[train_idx]
             X_fold_val = X.iloc[val_idx]
@@ -90,10 +104,9 @@ class XGBoostScorer:
             except ValueError:
                 pass  # Skip folds with single class
 
-        # Final model: train on 80%, evaluate on last 20%
-        split_idx = int(len(X) * 0.8)
-        X_train, X_val = X.iloc[:split_idx], X.iloc[split_idx:]
-        y_train, y_val = y_class.iloc[:split_idx], y_class.iloc[split_idx:]
+        # Final model: train on the earlier dates, evaluate on the most recent ones
+        X_train, X_val = X[train_mask], X[val_mask]
+        y_train, y_val = y_class[train_mask], y_class[val_mask]
 
         self.model = xgb.XGBClassifier(
             n_estimators=settings.xgboost_n_estimators,
@@ -132,6 +145,8 @@ class XGBoostScorer:
             "positive_rate_train": float(y_train.mean()),
             "positive_rate_val": float(y_val.mean()),
             "scale_pos_weight": round(scale_pos, 2),
+            "gap_days": gap_days,
+            "split": "purged_by_date" if dates is not None else "row_order",
             "best_iteration": self.model.best_iteration if hasattr(self.model, 'best_iteration') else settings.xgboost_n_estimators,
         }
 

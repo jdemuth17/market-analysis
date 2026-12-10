@@ -126,6 +126,26 @@ class ModelRegistry:
         """Return the fitted normalizer, or None if not available."""
         return self._normalizer
 
+    def set_normalizer(self, normalizer) -> None:
+        """Swap in a newly fitted normalizer (and with it the model feature list) after training."""
+        self._normalizer = normalizer
+
+    @staticmethod
+    def lstm_input_size(model) -> int:
+        """Number of features an LSTM model was built for."""
+        return model.lstm1.input_size
+
+    def get_feature_columns(self) -> list[str]:
+        """
+        Features the loaded models were trained on, in training order. The normalizer is fitted
+        on exactly these columns, so its keys are the record. Models trained before feature
+        groups existed used every feature.
+        """
+        if self._normalizer is not None and self._normalizer.mean is not None:
+            return list(self._normalizer.mean.index)
+        from app.features.feature_sets import ALL_FEATURES
+        return list(ALL_FEATURES)
+
     def get_training_date(self) -> Optional[str]:
         """Return the date of the most recent training run."""
         if self._training_summary:

@@ -37,6 +37,95 @@ class TrainStatus(BaseModel):
     error: Optional[str] = None
 
 
+# ---------------------------------------------------------------------------
+# Shared helpers: validation rows and per-(ticker, date) predictions
+# ---------------------------------------------------------------------------
+
+def _category_rows(dataset, label_col: str, category: str):
+    """
+    Rows with a label for this category, plus a mask of the validation rows: the most recent
+    dates, split by date with a gap of the label horizon (see app/models/splits.py).
+    """
+    from app.config import settings
+    from app.models.splits import purged_time_split, LABEL_HORIZON_DAYS
+
+    valid = dataset[dataset[label_col].notna()].reset_index(drop=True)
+    train_mask, val_mask = purged_time_split(
+        valid["date"], settings.validation_fraction, LABEL_HORIZON_DAYS[category])
+    return valid, train_mask, val_mask
+
+
+def _lstm_predict(lstm_model, X_seq):
+    """Batched LSTM inference; returns a 1-D array of probabilities."""
+    import numpy as np
+    import torch
+    from torch.utils.data import TensorDataset, DataLoader
+    from app.config import settings
+
+    if len(X_seq) == 0:
+        return np.array([])
+    lstm_model.eval()
+    device = next(lstm_model.parameters()).device
+    ds = TensorDataset(torch.from_numpy(np.asarray(X_seq, dtype=np.float32)))
+    loader = DataLoader(ds, batch_size=max(1, int(settings.lstm_batch_size)), shuffle=False, num_workers=0)
+    preds = []
+    with torch.no_grad():
+        for (Xb,) in loader:
+            prob, _ = lstm_model(Xb.to(device))
+            preds.append(prob.view(-1).cpu().numpy())
+    return np.concatenate(preds)
+
+
+def _xgb_val_predictions(xgb_model, normalizer, valid, val_mask, feature_cols, label_col):
+    """XGBoost probabilities for validation rows, keyed by ticker and date."""
+    import pandas as pd
+
+    rows = valid[val_mask]
+    X_val = normalizer.transform(rows[feature_cols])
+    if not isinstance(X_val, pd.DataFrame):
+        X_val = pd.DataFrame(X_val, columns=feature_cols)
+    return pd.DataFrame({
+        "ticker": rows["ticker"].values,
+        "date": pd.to_datetime(rows["date"]).values,
+        "xgb": xgb_model.predict_proba(X_val[feature_cols])[:, 1],
+        "label": rows[label_col].astype(int).values,
+    })
+
+
+def _lstm_val_predictions(lstm_model, valid, val_mask, feature_cols, label_col):
+    """
+    LSTM probabilities for validation rows, keyed by ticker and date. Sequences may reach back
+    into the days before the validation period for their inputs, as they would live.
+    """
+    import numpy as np
+    import pandas as pd
+    from app.config import settings
+    from app.features.sequence_builder import build_training_sequences
+
+    if lstm_model.lstm1.input_size != len(feature_cols):
+        logger.warning(
+            f"LSTM expects {lstm_model.lstm1.input_size} features but {len(feature_cols)} are in use; "
+            "retrain the LSTM too. Skipping its predictions.")
+        return pd.DataFrame(columns=["ticker", "date", "lstm", "label"])
+    val_dates = pd.to_datetime(valid.loc[val_mask, "date"])
+    val_start = val_dates.min()
+    all_dates = np.sort(pd.to_datetime(valid["date"]).unique())
+    first = all_dates[max(0, np.searchsorted(all_dates, val_start) - settings.lstm_sequence_length)]
+    window = valid[pd.to_datetime(valid["date"]) >= first]
+
+    X_seq, y_cls, _, keys = build_training_sequences(
+        dataset=window, feature_cols=feature_cols, label_col=label_col, return_keys=True)
+    if len(X_seq) == 0:
+        return pd.DataFrame(columns=["ticker", "date", "lstm", "label"])
+    keep = (keys["date"] >= val_start).values
+    return pd.DataFrame({
+        "ticker": keys["ticker"].values[keep],
+        "date": keys["date"].values[keep],
+        "lstm": _lstm_predict(lstm_model, X_seq[keep]),
+        "label": y_cls[keep].astype(int),
+    })
+
+
 async def _run_training(job_id: str, models: list[str], categories: list[str]):
     """Background training task."""
     _training_jobs[job_id]["status"] = "running"
@@ -47,8 +136,9 @@ async def _run_training(job_id: str, models: list[str], categories: list[str]):
         import pandas as pd
         from app.models.xgboost_model import XGBoostScorer
         from app.models.model_registry import model_registry
-        from app.features.feature_builder import ALL_FEATURES
+        from app.features.feature_sets import model_feature_columns
         from app.features.normalizer import FeatureNormalizer
+        from app.models.splits import purged_time_split, LABEL_HORIZON_DAYS
         from app.config import settings
 
         model_dir = Path(settings.model_dir)
@@ -61,25 +151,31 @@ async def _run_training(job_id: str, models: list[str], categories: list[str]):
             )
 
         dataset = pd.read_parquet(parquet_path)
+        if settings.train_start_date:
+            dataset = dataset[pd.to_datetime(dataset["date"]) >= pd.Timestamp(settings.train_start_date)]
+            logger.info(f"Using rows from {settings.train_start_date}: {len(dataset)} rows")
         logger.info(f"Loaded training dataset: {len(dataset)} rows, {len(dataset.columns)} columns")
 
         # Ensure dataset is sorted by date for time-ordered splits
         if "date" in dataset.columns:
             dataset = dataset.sort_values("date").reset_index(drop=True)
 
-        # Extract feature columns present in the dataset
-        feature_cols = [c for c in ALL_FEATURES if c in dataset.columns]
+        # Feature columns the models use (settings.feature_groups), present in the dataset
+        feature_cols = model_feature_columns(dataset.columns)
         if not feature_cols:
             raise RuntimeError("No feature columns found in training dataset")
 
-        logger.info(f"Using {len(feature_cols)} features for training")
+        logger.info(f"Using {len(feature_cols)} features ({settings.feature_groups}) for training")
 
-        # Fit normalizer on all feature data and save it
+        # Fit the normalizer on the training period only, so validation statistics don't leak in.
+        # Its keys also record which features (in which order) these models expect.
         normalizer = FeatureNormalizer()
         all_features_df = dataset[feature_cols]
-        normalizer.fit(all_features_df)
+        norm_train_mask, _ = purged_time_split(dataset["date"], settings.validation_fraction, 0)
+        normalizer.fit(all_features_df[norm_train_mask])
         normalizer_path = model_dir / "normalizer.json"
         normalizer.save(normalizer_path)
+        model_registry.set_normalizer(normalizer)  # live predictions use the new feature list now
         logger.info(f"Fitted and saved normalizer with {len(feature_cols)} features")
 
         # Normalize the training features
@@ -101,13 +197,15 @@ async def _run_training(job_id: str, models: list[str], categories: list[str]):
                 valid_mask = dataset[label_col].notna()
                 X = X_normalized[valid_mask].reset_index(drop=True)
                 y = dataset.loc[valid_mask, label_col].astype(int).reset_index(drop=True)
+                row_dates = dataset.loc[valid_mask, "date"].reset_index(drop=True)
 
                 if len(X) < 100:
                     logger.warning(f"Too few samples for {category} ({len(X)}), skipping")
                     continue
 
                 scorer = XGBoostScorer(category)
-                cat_metrics = scorer.train(X, y)
+                cat_metrics = scorer.train(
+                    X, y, dates=row_dates, gap_days=LABEL_HORIZON_DAYS[category])
                 metrics[f"xgboost_{category.lower()}"] = cat_metrics
 
                 # Save model
@@ -152,25 +250,28 @@ async def _run_training(job_id: str, models: list[str], categories: list[str]):
                     continue
 
                 # Build per-stock sequences (no cross-stock contamination)
-                X_seq, y_cls, y_reg = build_training_sequences(
+                X_seq, y_cls, y_reg, seq_keys = build_training_sequences(
                     dataset=dataset,
                     feature_cols=feature_cols,
                     label_col=label_col,
                     return_col=return_col,
+                    return_keys=True,
                 )
 
                 if len(X_seq) < 100:
                     logger.warning(f"Too few LSTM sequences for {category} ({len(X_seq)}), skipping")
                     continue
 
-                # Time-ordered split: 80% train, 20% val
-                split_idx = int(len(X_seq) * 0.8)
-                X_train_seq = X_seq[:split_idx]
-                y_cls_train = y_cls[:split_idx]
-                y_reg_train = y_reg[:split_idx] if y_reg is not None else None
-                X_val_seq = X_seq[split_idx:]
-                y_cls_val = y_cls[split_idx:]
-                y_reg_val = y_reg[split_idx:] if y_reg is not None else None
+                # Split by date with a purge gap (sequences are grouped by stock, so a split by
+                # position would test on other stocks over the same dates)
+                seq_train, seq_val = purged_time_split(
+                    seq_keys["date"], settings.validation_fraction, LABEL_HORIZON_DAYS[category])
+                X_train_seq = X_seq[seq_train]
+                y_cls_train = y_cls[seq_train]
+                y_reg_train = y_reg[seq_train] if y_reg is not None else None
+                X_val_seq = X_seq[seq_val]
+                y_cls_val = y_cls[seq_val]
+                y_reg_val = y_reg[seq_val] if y_reg is not None else None
 
                 trainer = LSTMTrainer(category)
                 cat_metrics = trainer.train(
@@ -195,12 +296,12 @@ async def _run_training(job_id: str, models: list[str], categories: list[str]):
                     f"time={cat_metrics['training_time_sec']}s"
                 )
 
-        # Ensemble calibration: learn optimal XGBoost/LSTM weights per category
+        # Ensemble calibration: learn XGBoost/LSTM weights per category on validation rows,
+        # pairing both models' predictions for the same stock and day
         if "ensemble" in models:
             logger.info("Calibrating ensemble weights...")
-            import numpy as np
-            import torch
             from app.models.ensemble import EnsembleScorer
+            from app.models.splits import align_on_keys
 
             ensemble_scorer = EnsembleScorer()
             ensemble_metrics = {}
@@ -211,7 +312,6 @@ async def _run_training(job_id: str, models: list[str], categories: list[str]):
 
                 has_xgb = category in model_registry.xgboost_models
                 has_lstm = category in model_registry.lstm_models
-
                 if not (has_xgb and has_lstm):
                     logger.info(f"Ensemble {category}: skipping (need both XGBoost + LSTM)")
                     continue
@@ -220,80 +320,20 @@ async def _run_training(job_id: str, models: list[str], categories: list[str]):
                 if label_col not in dataset.columns:
                     continue
 
-                # Use the last 20% of data as calibration set (same as val split)
-                valid_mask = dataset[label_col].notna()
-                cal_data = dataset[valid_mask].reset_index(drop=True)
-                split_idx = int(len(cal_data) * 0.8)
-                cal_set = cal_data.iloc[split_idx:]
+                valid, _, val_mask = _category_rows(dataset, label_col, category)
+                xgb_df = _xgb_val_predictions(
+                    model_registry.xgboost_models[category], normalizer, valid, val_mask, feature_cols, label_col)
+                lstm_df = _lstm_val_predictions(
+                    model_registry.lstm_models[category], valid, val_mask, feature_cols, label_col)
+                paired = align_on_keys(xgb_df, lstm_df.drop(columns=["label"]))
 
-                if len(cal_set) < 50:
-                    logger.warning(f"Too few calibration samples for {category}")
+                if len(paired) < 50:
+                    logger.warning(f"Too few paired validation predictions for {category} ({len(paired)})")
                     continue
 
-                # XGBoost predictions on calibration set
-                X_cal = normalizer.transform(cal_set[feature_cols])
-                # Ensure X_cal is a DataFrame with feature names (XGBoost requires them)
-                if not isinstance(X_cal, pd.DataFrame):
-                    X_cal = pd.DataFrame(X_cal, columns=feature_cols)
-                elif list(X_cal.columns) != feature_cols:
-                    X_cal.columns = feature_cols
-                xgb_model = model_registry.xgboost_models[category]
-                xgb_preds = xgb_model.predict_proba(X_cal)[:, 1]
-
-                # LSTM predictions on calibration set (build sequences per-stock)
-                from app.features.sequence_builder import build_training_sequences
-                X_seq_cal, y_cls_cal, _ = build_training_sequences(
-                    dataset=cal_set,
-                    feature_cols=feature_cols,
-                    label_col=label_col,
-                )
-
-                if len(X_seq_cal) < 50:
-                    logger.warning(f"Too few LSTM calibration sequences for {category}")
-                    continue
-
-                lstm_model = model_registry.lstm_models[category]
-                lstm_model.eval()
-                device = next(lstm_model.parameters()).device
-
-                # Run LSTM calibration inference in batches to avoid moving
-                # the entire calibration tensor to the device at once.
-                try:
-                    from torch.utils.data import TensorDataset, DataLoader
-
-                    X_np = np.asarray(X_seq_cal, dtype=np.float32)
-                    ds = TensorDataset(torch.from_numpy(X_np))
-                    loader = DataLoader(
-                        ds,
-                        batch_size=max(1, int(settings.lstm_batch_size)),
-                        shuffle=False,
-                        num_workers=0,
-                        pin_memory=(device.type == "cuda"),
-                    )
-
-                    preds_list = []
-                    with torch.no_grad():
-                        for (Xb,) in loader:
-                            Xb = Xb.to(device)
-                            prob, _ = lstm_model(Xb)
-                            preds_list.append(prob.squeeze().cpu().numpy())
-
-                    lstm_preds = np.concatenate(preds_list) if preds_list else np.array([])
-                except Exception as e:
-                    logger.exception("Batched LSTM inference failed, falling back to all-at-once: %s", e)
-                    with torch.no_grad():
-                        tensor = torch.FloatTensor(X_seq_cal).to(device)
-                        prob, _ = lstm_model(tensor)
-                        lstm_preds = prob.squeeze().cpu().numpy()
-
-                # Align lengths (LSTM sequences may be shorter)
-                min_len = min(len(xgb_preds), len(lstm_preds), len(y_cls_cal))
-                xgb_cal = xgb_preds[-min_len:]
-                lstm_cal = lstm_preds[-min_len:]
-                y_cal = y_cls_cal[-min_len:].astype(int)
-
-                weights = ensemble_scorer.calibrate(category, xgb_cal, lstm_cal, y_cal)
-                ensemble_metrics[category] = weights
+                weights = ensemble_scorer.calibrate(
+                    category, paired["xgb"].values, paired["lstm"].values, paired["label"].values)
+                ensemble_metrics[category] = {**weights, "paired_rows": len(paired)}
 
             if ensemble_scorer.weights:
                 weights_path = model_dir / "ensemble_weights.json"
@@ -309,6 +349,12 @@ async def _run_training(job_id: str, models: list[str], categories: list[str]):
             "trained_at": datetime.utcnow().isoformat(),
             "dataset_rows": len(dataset),
             "feature_count": len(feature_cols),
+            "feature_groups": list(settings.feature_groups),
+            "features": feature_cols,
+            "validation": {
+                "fraction": settings.validation_fraction,
+                "split": "by date, gap = label horizon in trading days",
+            },
             "xgboost_categories": [
                 c for c in categories
                 if f"xgboost_{c.lower()}" in metrics
@@ -420,14 +466,11 @@ async def _run_calibration(job_id: str):
     """Background calibration task: find optimal F1 thresholds on val data and persist them."""
     _calibration_jobs[job_id]["status"] = "running"
     try:
-        import numpy as np
         import pandas as pd
-        import torch
-        from torch.utils.data import TensorDataset, DataLoader
 
-        from app.features.feature_builder import ALL_FEATURES
-        from app.features.sequence_builder import build_training_sequences
+        from app.features.feature_sets import model_feature_columns
         from app.models.model_registry import model_registry, CATEGORIES
+        from app.models.splits import align_on_keys
         from app.config import settings
 
         parquet_path = Path("training_data") / "training_dataset.parquet"
@@ -435,11 +478,20 @@ async def _run_calibration(job_id: str):
             raise RuntimeError("Training dataset not found at training_data/training_dataset.parquet")
 
         dataset = pd.read_parquet(parquet_path)
+        if settings.train_start_date:
+            dataset = dataset[pd.to_datetime(dataset["date"]) >= pd.Timestamp(settings.train_start_date)]
+            logger.info(f"Using rows from {settings.train_start_date}: {len(dataset)} rows")
         if "date" in dataset.columns:
             dataset = dataset.sort_values("date").reset_index(drop=True)
 
-        feature_cols = [c for c in ALL_FEATURES if c in dataset.columns]
         normalizer = model_registry.get_normalizer()
+        if normalizer is None:
+            raise RuntimeError("No normalizer loaded. Train the models first.")
+        # Use exactly the features the loaded models were trained on
+        feature_cols = model_registry.get_feature_columns()
+        missing = [c for c in feature_cols if c not in dataset.columns]
+        if missing:
+            raise RuntimeError(f"Dataset is missing model features: {missing}")
         model_dir = Path(settings.model_dir)
         thresholds: dict[str, dict] = {}
 
@@ -449,61 +501,29 @@ async def _run_calibration(job_id: str):
                 logger.warning(f"Skipping calibration for {category}: missing labels or model")
                 continue
 
-            valid_mask = dataset[label_col].notna()
-            cat_data = dataset[valid_mask].reset_index(drop=True)
-            split_idx = int(len(cat_data) * 0.8)
-            val_data = cat_data.iloc[split_idx:].reset_index(drop=True)
-
-            if len(val_data) < 100:
+            valid, _, val_mask = _category_rows(dataset, label_col, category)
+            if val_mask.sum() < 100:
                 logger.warning(f"Too few val samples for {category}, skipping")
                 continue
 
-            X_val = normalizer.transform(val_data[feature_cols])
-            if not isinstance(X_val, pd.DataFrame):
-                X_val = pd.DataFrame(X_val, columns=feature_cols)
-            y_val = val_data[label_col].astype(int).values
+            xgb_df = _xgb_val_predictions(
+                model_registry.xgboost_models[category], normalizer, valid, val_mask, feature_cols, label_col)
+            xgb_thresh = _best_f1_threshold(xgb_df["label"].values, xgb_df["xgb"].values)
 
-            # XGBoost threshold
-            xgb_model = model_registry.xgboost_models[category]
-            xgb_probs = xgb_model.predict_proba(X_val)[:, 1]
-            xgb_thresh = _best_f1_threshold(y_val, xgb_probs)
-
-            # LSTM + ensemble threshold
+            # LSTM + ensemble threshold, on predictions paired by stock and day
             lstm_thresh = None
             ensemble_thresh = None
             if category in model_registry.lstm_models:
-                X_seq, y_cls, _ = build_training_sequences(
-                    dataset=val_data,
-                    feature_cols=feature_cols,
-                    label_col=label_col,
-                )
-                if len(X_seq) >= 50:
-                    lstm_model = model_registry.lstm_models[category]
-                    lstm_model.eval()
-                    device = next(lstm_model.parameters()).device
+                lstm_df = _lstm_val_predictions(
+                    model_registry.lstm_models[category], valid, val_mask, feature_cols, label_col)
+                if len(lstm_df) >= 50:
+                    lstm_thresh = _best_f1_threshold(lstm_df["label"].values, lstm_df["lstm"].values)
 
-                    X_np = np.asarray(X_seq, dtype=np.float32)
-                    ds = TensorDataset(torch.from_numpy(X_np))
-                    dl = DataLoader(ds, batch_size=512, shuffle=False, num_workers=0)
-                    preds_list = []
-                    with torch.no_grad():
-                        for (Xb,) in dl:
-                            Xb = Xb.to(device)
-                            prob, _ = lstm_model(Xb)
-                            preds_list.append(prob.view(-1).cpu().numpy())
-                    lstm_probs = np.concatenate(preds_list)
-                    y_seq = y_cls[:len(lstm_probs)]
-                    lstm_thresh = _best_f1_threshold(y_seq, lstm_probs)
-
-                    # Ensemble threshold (weighted average of XGB + LSTM probs)
-                    w = model_registry.ensemble_weights.get(category, {"xgboost": 0.5, "lstm": 0.5})
-                    min_len = min(len(xgb_probs), len(lstm_probs))
-                    ens_probs = (
-                        w["xgboost"] * xgb_probs[-min_len:]
-                        + w["lstm"] * lstm_probs[-min_len:]
-                    )
-                    y_ens = y_val[-min_len:]
-                    ensemble_thresh = _best_f1_threshold(y_ens, ens_probs)
+                    paired = align_on_keys(xgb_df, lstm_df.drop(columns=["label"]))
+                    if len(paired) >= 50:
+                        w = model_registry.ensemble_weights.get(category, {"xgboost": 0.5, "lstm": 0.5})
+                        ens_probs = w["xgboost"] * paired["xgb"].values + w["lstm"] * paired["lstm"].values
+                        ensemble_thresh = _best_f1_threshold(paired["label"].values, ens_probs)
 
             thresholds[category] = {
                 "xgboost": round(float(xgb_thresh), 4),

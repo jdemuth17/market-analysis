@@ -79,8 +79,9 @@ async def predict(
     stock_map = {s.Ticker: s for s in stocks}
     as_of = request.as_of_date or date.today()
 
-    # Load normalizer if available
+    # Load normalizer if available; model inputs are the features the models were trained on
     normalizer = model_registry.get_normalizer()
+    model_cols = model_registry.get_feature_columns()
 
     # Build features in one batch
     builder = FeatureBuilder(session)
@@ -102,10 +103,11 @@ async def predict(
         feature_vector = feature_vector[ALL_FEATURES]
 
         # Normalize features (match training distribution)
+        model_input = feature_vector[model_cols]
         if normalizer is not None:
-            feature_normalized = normalizer.transform(feature_vector)
+            feature_normalized = normalizer.transform(model_input)[model_cols]
         else:
-            feature_normalized = feature_vector
+            feature_normalized = model_input
 
         for category in valid_categories:
             if category not in model_registry.xgboost_models:
@@ -129,13 +131,19 @@ async def predict(
 
             # LSTM prediction (if available)
             lstm_score = None
-            if category in model_registry.lstm_models:
+            lstm_ready = (
+                category in model_registry.lstm_models
+                and model_registry.lstm_input_size(model_registry.lstm_models[category]) == len(model_cols)
+            )
+            if category in model_registry.lstm_models and not lstm_ready:
+                logger.warning(f"LSTM {category} was trained on a different feature set; using XGBoost only")
+            if lstm_ready:
                 sequence = await builder.build_sequence(stock.Id, as_of)
                 if sequence is not None:
                     import torch
                     model = model_registry.lstm_models[category]
                     with torch.no_grad():
-                        tensor = torch.FloatTensor(sequence.values).unsqueeze(0)
+                        tensor = torch.FloatTensor(sequence[model_cols].values).unsqueeze(0)
                         prob, return_pct = model(tensor)
                         lstm_score = float(prob[0][0])
 

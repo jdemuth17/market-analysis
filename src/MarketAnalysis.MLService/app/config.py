@@ -36,8 +36,16 @@ class Settings(BaseSettings):
     lstm_patience: int = 10
     lstm_learning_rate: float = 0.001
 
-    # Feature config
-    num_features: int = 43
+    # Feature config: which feature groups the models are trained on (see features/feature_sets.py).
+    # Env override example: ML_FEATURE_GROUPS='["technical","sector","sentiment"]'
+    feature_groups: list[str] = ["technical", "sector"]
+
+    # Optional first date (YYYY-MM-DD) of training data, e.g. the day sentiment recording began
+    # when testing sentiment features. Env: ML_TRAIN_START_DATE
+    train_start_date: Optional[str] = None
+
+    # Validation: fraction of the most recent trading days held out for testing.
+    validation_fraction: float = 0.2
 
     # Backfill
     backfill_price_period: str = "3y"

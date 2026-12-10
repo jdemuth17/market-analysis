@@ -73,7 +73,8 @@ def build_training_sequences(
     label_col: str,
     return_col: Optional[str] = None,
     sequence_length: int = None,
-) -> tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]:
+    return_keys: bool = False,
+):
     """
     Build LSTM training sequences from the full parquet dataset.
 
@@ -82,28 +83,31 @@ def build_training_sequences(
 
     Args:
         dataset: Full training DataFrame with ticker, date, features, and labels.
-                 Must be sorted by [ticker, date].
         feature_cols: List of feature column names to include.
         label_col: Binary label column name (e.g. 'label_daytrade').
         return_col: Optional regression target column (e.g. 'return_1d').
         sequence_length: Sliding window size (default from config).
+        return_keys: Also return a DataFrame with the ticker and date each sequence predicts
+            for, aligned with X. Needed to split sequences by date and to pair LSTM
+            predictions with XGBoost predictions for the same stock and day.
 
     Returns:
         X: (n_total_sequences, sequence_length, n_features) float32
         y_class: (n_total_sequences,) binary labels
         y_reg: (n_total_sequences,) return values or None
+        keys: (only with return_keys) DataFrame[ticker, date], one row per sequence
     """
     seq_len = sequence_length or settings.lstm_sequence_length
 
     all_X = []
     all_y_class = []
     all_y_reg = []
+    key_tickers = []
+    key_dates = []
 
-    tickers = dataset["ticker"].unique()
     skipped = 0
-
-    for ticker in tickers:
-        stock_data = dataset[dataset["ticker"] == ticker].sort_values("date").reset_index(drop=True)
+    for ticker, stock_data in dataset.groupby("ticker", sort=True):
+        stock_data = stock_data.sort_values("date").reset_index(drop=True)
 
         # Need enough rows for at least 1 sequence + valid label
         if len(stock_data) < seq_len + 1:
@@ -111,8 +115,9 @@ def build_training_sequences(
             continue
 
         features = stock_data[feature_cols].values.astype(np.float32)
-        labels = stock_data[label_col].values
+        labels = stock_data[label_col].values.astype(np.float64)
         returns = stock_data[return_col].values if return_col and return_col in stock_data.columns else None
+        dates = stock_data["date"].values
 
         for i in range(seq_len, len(stock_data)):
             # Skip if label is NaN
@@ -120,7 +125,6 @@ def build_training_sequences(
                 continue
 
             seq = features[i - seq_len:i]
-
             # Z-score normalize within each sequence
             mean = seq.mean(axis=0)
             std = seq.std(axis=0)
@@ -129,20 +133,24 @@ def build_training_sequences(
 
             all_X.append(seq_normalized)
             all_y_class.append(labels[i])
-
+            key_tickers.append(ticker)
+            key_dates.append(dates[i])
             if returns is not None and not np.isnan(returns[i]):
                 all_y_reg.append(returns[i])
 
+    keys = pd.DataFrame({"ticker": key_tickers, "date": pd.to_datetime(pd.Series(key_dates, dtype="object"))})
+
     if not all_X:
         logger.warning(f"No sequences built for {label_col}")
-        return np.array([]), np.array([]), None
+        empty = (np.array([]), np.array([]), None)
+        return (*empty, keys) if return_keys else empty
 
     X = np.stack(all_X)
     y_class = np.array(all_y_class, dtype=np.float32)
     y_reg = np.array(all_y_reg, dtype=np.float32) if all_y_reg and len(all_y_reg) == len(all_X) else None
 
-    logger.info(
-        f"Built {len(X)} sequences for {label_col} from {len(tickers) - skipped} stocks "
-        f"({skipped} skipped, seq_len={seq_len})"
-    )
-    return X, y_class, y_reg
+    if skipped:
+        logger.info(f"Skipped {skipped} tickers with too few rows for sequences")
+    logger.info(f"Built {len(X)} training sequences for {label_col}: shape {X.shape}")
+
+    return (X, y_class, y_reg, keys) if return_keys else (X, y_class, y_reg)

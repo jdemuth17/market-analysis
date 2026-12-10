@@ -14,7 +14,10 @@ _backfill_jobs: dict[str, dict] = {}
 
 class BackfillRequest(BaseModel):
     start_date: str = "2022-01-01"
-    phases: list[str] = ["prices", "technicals", "fundamentals", "labels"]
+    # "fundamentals" is optional: Yahoo only gives today's snapshot, so it adds nothing to the
+    # training history and the models don't use fundamental features (see feature_sets.py).
+    # The daily scan collects fundamentals for the formula scoring on its own.
+    phases: list[str] = ["prices", "technicals", "labels"]
 
 
 class BackfillResponse(BaseModel):

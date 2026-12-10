@@ -19,78 +19,11 @@ from app.db.models import Stock
 
 logger = logging.getLogger(__name__)
 
-# Feature column names (45 total)
-TECHNICAL_FEATURES = [
-    "rsi_14",
-    "macd_signal",
-    "macd_histogram",
-    "sma20_sma50_ratio",
-    "sma50_sma200_ratio",
-    "bollinger_pct_b",
-    "adx",
-    "atr_normalized",
-    "stoch_k",
-    "stoch_d",
-    "obv_slope_5d",
-    "volume_ratio_20d",
-    "best_pattern_confidence",
-    "best_pattern_direction",
-    "num_active_patterns",
-    "days_since_pattern",
-]
-
-FUNDAMENTAL_FEATURES = [
-    "pe_ratio",
-    "forward_pe",
-    "peg_ratio",
-    "price_to_book",
-    "profit_margin",
-    "operating_margin",
-    "roe",
-    "debt_to_equity",
-    "fcf_to_mcap",
-    "revenue_per_share",
-    "earnings_per_share",
-    "beta",
-    "dividend_yield",
-    "value_score",
-    "quality_score",
-    "growth_score",
-    "safety_score",
-]
-
-SENTIMENT_FEATURES = [
-    "news_positive",
-    "news_negative",
-    "news_neutral",
-    "reddit_positive",
-    "reddit_negative",
-    "reddit_neutral",
-    "stocktwits_positive",
-    "stocktwits_negative",
-    "stocktwits_neutral",
-    "sentiment_sample_size",
-]
-
-SECTOR_FEATURES = [
-    "sector_momentum_5d",
-    "sector_momentum_10d",
-    "sector_momentum_20d",
-]
-
-# Not included in total but used for labels
-LABEL_COLUMNS = [
-    "label_daytrade",       # 1-day return > 2%
-    "label_swingtrade",     # 5-day return > 5%
-    "label_shorttermhold",  # 10-day return > 8%
-    "label_longtermhold",   # 30-day return > 15%
-    "return_1d",
-    "return_5d",
-    "return_10d",
-    "return_30d",
-]
-
-ALL_FEATURES = TECHNICAL_FEATURES + FUNDAMENTAL_FEATURES + SENTIMENT_FEATURES + SECTOR_FEATURES
+# Feature lists live in feature_sets so training helpers can use them without pandas_ta.
+from app.features.feature_sets import (  # noqa: E402,F401
+    TECHNICAL_FEATURES, FUNDAMENTAL_FEATURES, SENTIMENT_FEATURES, SECTOR_FEATURES,
+    LABEL_COLUMNS, ALL_FEATURES, FEATURE_GROUPS, model_feature_columns,
+)
 
 
 class FeatureBuilder:
@@ -343,7 +276,7 @@ class FeatureBuilder:
 
         # Z-score normalize per column within the sequence
         mean = df.mean()
-        std = df.std().replace(0, 1)
+        std = df.std(ddof=0).replace(0, 1)  # population std, as in training (numpy)
         df = (df - mean) / std
 
         return df
