@@ -25,7 +25,7 @@ public interface IPythonServiceClient
 /// <summary>Orchestrates data ingestion from Python service to database.</summary>
 public interface IMarketDataIngestionService
 {
-    Task IngestPriceDataAsync(List<string> tickers, string period = "6mo");
+    Task IngestPriceDataAsync(List<string> tickers, string period = "1y");
     Task IngestFundamentalsAsync(List<string> tickers);
     Task IngestTechnicalsAsync(List<string> tickers, Entities.UserScanConfig config);
     Task IngestSentimentAsync(List<string> tickers, Entities.UserScanConfig config);

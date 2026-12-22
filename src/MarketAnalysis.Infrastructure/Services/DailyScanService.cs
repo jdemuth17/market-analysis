@@ -59,6 +59,8 @@ public class DailyScanService : IDailyScanService
             if (tickers.Count == 0)
             {
                 _logger.LogWarning("No tickers to scan. Configure watchlists or enable index scans.");
+                _progress.Fail("Nothing to scan. Turn on an index below or add stocks to a watchlist. " +
+                    "If an index is already on, check that the Python service is running.");
                 return;
             }
 

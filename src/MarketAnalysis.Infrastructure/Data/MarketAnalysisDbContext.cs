@@ -271,8 +271,8 @@ public class MarketAnalysisDbContext : DbContext
         });
 
         modelBuilder.Entity<IndexDefinition>().HasData(
-            new IndexDefinition { Id = 1, Name = "S&P 500", IsEnabled = false, Tickers = Array.Empty<string>() },
-            new IndexDefinition { Id = 2, Name = "NASDAQ 100", IsEnabled = false, Tickers = Array.Empty<string>() }
+            new IndexDefinition { Id = 1, Name = "S&P 500", IsEnabled = true, Tickers = Array.Empty<string>() },
+            new IndexDefinition { Id = 2, Name = "NASDAQ 100", IsEnabled = true, Tickers = Array.Empty<string>() }
         );
     }
 }

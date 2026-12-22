@@ -39,7 +39,7 @@ class TokenBucketRateLimiter:
                     self.tokens -= tokens
                     return True
             if time.monotonic() >= deadline:
-                logger.warning(f"Rate limiter timeout waiting for {tokens} tokens")
+                logger.debug(f"Rate limiter timeout waiting for {tokens} tokens")
                 return False
             time.sleep(0.1)
 
@@ -55,8 +55,10 @@ yahoo_rate_limiter = TokenBucketRateLimiter(
     refill_interval=1.0,
 )
 
+# StockTwits allows about 200 requests per hour. The scan spends the hourly allowance up front and
+# skips StockTwits for the remaining stocks, because waiting would time out the whole mood step.
 stocktwits_rate_limiter = TokenBucketRateLimiter(
-    max_tokens=10,
+    max_tokens=180,
     refill_rate=0.05,  # ~3 requests per minute = 180/hour
     refill_interval=1.0,
 )

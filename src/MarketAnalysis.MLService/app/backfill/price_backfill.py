@@ -19,12 +19,12 @@ BATCH_SIZE = 50
 
 
 async def _get_ticker_universe() -> list[str]:
-    """Fetch S&P 500 + NASDAQ 100 + NASDAQ All tickers from existing Python service."""
+    """Fetch the tickers of settings.backfill_indexes from the existing Python service."""
     tickers = set()
     base_url = settings.python_service_url
 
     async with aiohttp.ClientSession() as http:
-        for index in ["sp500", "nasdaq100", "nasdaq_all"]:
+        for index in settings.backfill_indexes:
             try:
                 async with http.get(f"{base_url}/api/market-data/ticker-lists/{index}") as resp:
                     if resp.status == 200:
@@ -119,7 +119,7 @@ def _download_prices(tickers: list[str], period: str = "3y") -> dict[str, pd.Dat
 
 async def run_price_backfill(start_date: str):
     """
-    Fetch 3 years of historical OHLCV data for S&P 500 + NASDAQ 100 tickers.
+    Fetch 3 years of historical OHLCV data for the tickers of settings.backfill_indexes.
     Stores directly into PriceHistory table via SQLAlchemy.
     """
     logger.info(f"Price backfill starting from {start_date}")

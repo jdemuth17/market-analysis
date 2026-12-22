@@ -38,7 +38,9 @@ class IndicatorEngine:
             try:
                 values_list = _compute_single_indicator(df, indicator)
                 if values_list:
-                    results.extend(values_list)
+                    # pandas-ta returns None when there are too few bars (SMA 200 on a new stock);
+                    # skip that indicator instead of failing the whole analysis
+                    results.extend(v for v in values_list if v is not None)
             except Exception as e:
                 logger.error(f"Error computing {indicator}: {e}")
 

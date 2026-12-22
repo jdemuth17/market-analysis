@@ -19,13 +19,16 @@ sentiment is still recorded every scan and exported to the training dataset.
 
 ## Rebuild from an empty database
 
-1. Start Postgres: `docker compose up -d postgres`.
-2. Start the web app once so it creates the tables (migrations run on startup), then the
-   Python service and the ML service.
+1. Start Postgres and both Python services: `docker compose up -d --build`. No `.env` is
+   needed. To train on an NVIDIA GPU, add `-f docker-compose.yml -f docker-compose.gpu.yml`
+   after `docker compose`.
+2. Start the web app: `dotnet run --project src/MarketAnalysis.Web`. It creates the tables
+   on startup.
 3. Open **ML Management** in the app, tick **XGBoost, LSTM and Ensemble**, and click
    **Start Full Retraining**. It runs, in order:
-   1. backfill: about 3 years of daily prices for the S&P 500 and NASDAQ 100, chart
-      patterns, and the training labels;
+   1. backfill: about 3 years of daily prices for the S&P 500 and NASDAQ 100
+      (`ML_BACKFILL_INDEXES`), each stock's sector, chart patterns, and the training labels.
+      It stops if Yahoo returns too few sectors; run it again later to pick up where it left off;
    2. training, split by date with a gap the length of each label's horizon;
    3. threshold calibration for the new models;
    4. a status check.

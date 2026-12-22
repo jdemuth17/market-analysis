@@ -21,7 +21,8 @@ class StockTwitsScraper:
         results: list[SentimentText] = []
 
         try:
-            stocktwits_rate_limiter.wait()
+            if not stocktwits_rate_limiter.acquire(timeout=0):
+                return []
 
             url = f"{self.BASE_URL}/streams/symbol/{ticker}.json"
             response = requests.get(url, timeout=10)

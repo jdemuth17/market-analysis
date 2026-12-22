@@ -69,7 +69,7 @@ public class MLRetrainingService : IMLRetrainingService
             _logger.LogInformation("Step 1/4: Triggering data backfill...");
             // No "fundamentals" phase: the models don't use fundamental features (Yahoo has no history
             // for them), and the daily scan collects fundamentals for formula scoring itself.
-            var backfillPayload = new { phases = new[] { "prices", "technicals", "labels" } };
+            var backfillPayload = new { phases = new[] { "prices", "sectors", "technicals", "labels" } };
             var backfillResp = await _http.PostAsJsonAsync("/api/ml/backfill", backfillPayload, JsonOpts, cancellationToken);
             backfillResp.EnsureSuccessStatusCode();
 

@@ -29,7 +29,9 @@ services:
     environment:
       MA_DEBUG: "true"
     env_file:
-      - ./src/MarketAnalysis.PythonService/.env
+      # Optional API keys; everything has a default. Copy .env.example to .env to set them.
+      - path: ./src/MarketAnalysis.PythonService/.env
+        required: false
     volumes:
       - model_cache:/root/.cache/huggingface
 
@@ -39,7 +41,7 @@ services:
       dockerfile: Dockerfile
     container_name: market_analysis_ml
     ports:
-      - "8002:8002"
+      - "8003:8002" # the web app expects the ML service on 8003 (MLService:BaseUrl)
     depends_on:
       postgres:
         condition: service_healthy
@@ -49,13 +51,6 @@ services:
       ML_DEBUG: "true"
     volumes:
       - ml_models:/app/trained_models
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
 
 volumes:
   pgdata:

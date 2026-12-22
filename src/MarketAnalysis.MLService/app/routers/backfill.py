@@ -17,7 +17,7 @@ class BackfillRequest(BaseModel):
     # "fundamentals" is optional: Yahoo only gives today's snapshot, so it adds nothing to the
     # training history and the models don't use fundamental features (see feature_sets.py).
     # The daily scan collects fundamentals for the formula scoring on its own.
-    phases: list[str] = ["prices", "technicals", "labels"]
+    phases: list[str] = ["prices", "sectors", "technicals", "labels"]
 
 
 class BackfillResponse(BaseModel):
@@ -48,6 +48,13 @@ async def _run_backfill(job_id: str, start_date: str, phases: list[str]):
             from app.backfill.price_backfill import run_price_backfill
             await run_price_backfill(start_date)
             logger.info("Phase 1: Price backfill complete")
+
+        if "sectors" in phases:
+            _backfill_jobs[job_id]["phase"] = "sectors"
+            logger.info("Phase 1b: Sector backfill starting...")
+            from app.backfill.sector_backfill import run_sector_backfill
+            await run_sector_backfill()
+            logger.info("Phase 1b: Sector backfill complete")
 
         if "technicals" in phases:
             _backfill_jobs[job_id]["phase"] = "technicals"

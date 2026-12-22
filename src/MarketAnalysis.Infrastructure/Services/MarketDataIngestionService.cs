@@ -41,7 +41,7 @@ public class MarketDataIngestionService : IMarketDataIngestionService
         _logger = logger;
     }
 
-    public async Task IngestPriceDataAsync(List<string> tickers, string period = "6mo")
+    public async Task IngestPriceDataAsync(List<string> tickers, string period = "1y")
     {
         _logger.LogInformation("Ingesting price data for {Count} tickers", tickers.Count);
 
@@ -62,7 +62,7 @@ public class MarketDataIngestionService : IMarketDataIngestionService
                 var age = today.DayNumber - latest.Date.DayNumber;
                 if (age <= 3) freshLookup.Add(stock.Ticker);      // Have very recent data → 5d only
                 else if (age <= 14) recentLookup.Add(stock.Ticker); // Moderately stale → 1mo
-                // else: stale → full 6mo
+                // else: stale or new → a full year, so SMA 200 has enough bars
             }
         }
 
@@ -71,7 +71,7 @@ public class MarketDataIngestionService : IMarketDataIngestionService
         var staleTickers = tickers.Where(t => !freshLookup.Contains(t) && !recentLookup.Contains(t)).ToList();
 
         _logger.LogInformation(
-            "Price fetch split: {Fresh} fresh (5d), {Recent} recent (1mo), {Stale} stale (6mo)",
+            "Price fetch split: {Fresh} fresh (5d), {Recent} recent (1mo), {Stale} stale (1y)",
             freshTickers.Count, recentTickers.Count, staleTickers.Count);
 
         // Process each group with the appropriate period

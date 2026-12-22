@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     validation_fraction: float = 0.2
 
     # Backfill
+    # Which index lists to download history for. Keep it to stocks the daily scan covers:
+    # "nasdaq_all" adds ~3,300 more and makes the backfill run for hours.
+    # Env override example: ML_BACKFILL_INDEXES='["sp500","nasdaq100","nasdaq_all"]'
+    backfill_indexes: list[str] = ["sp500", "nasdaq100"]
     backfill_price_period: str = "3y"
     backfill_batch_size: int = 50
     backfill_technical_lookback: int = 120
