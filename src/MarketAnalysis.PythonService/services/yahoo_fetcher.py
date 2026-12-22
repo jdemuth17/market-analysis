@@ -123,6 +123,8 @@ class YahooFetcher:
                 price_to_book=_safe_float(info.get("priceToBook")),
                 revenue_per_share=_safe_float(info.get("revenuePerShare")),
                 earnings_per_share=_safe_float(info.get("trailingEps")),
+                revenue_growth=_safe_float(info.get("revenueGrowth")),
+                earnings_growth=_safe_float(info.get("earningsGrowth")),
                 debt_to_equity=_safe_float(info.get("debtToEquity")),
                 profit_margin=_safe_float(info.get("profitMargins")),
                 operating_margin=_safe_float(info.get("operatingMargins")),

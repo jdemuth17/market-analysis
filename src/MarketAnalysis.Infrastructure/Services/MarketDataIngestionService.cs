@@ -183,6 +183,13 @@ public class MarketDataIngestionService : IMarketDataIngestionService
                         var batchScores = await _python.ScoreFundamentalsBatchAsync(validData);
                         foreach (var s in batchScores.Scores)
                             scoreMap[s.Ticker] = s;
+
+                        // The service answers with neutral 50s when scoring fails; don't let that pass silently.
+                        var failedScores = batchScores.Scores.Where(s => s.Error is not null).ToList();
+                        if (failedScores.Count > 0)
+                            _logger.LogError(
+                                "Fundamental scoring failed for {Failed} of {Total} stocks, neutral scores used. First error: {Error}",
+                                failedScores.Count, validData.Count, failedScores[0].Error);
                     }
                     catch (Exception ex)
                     {
@@ -217,6 +224,8 @@ public class MarketDataIngestionService : IMarketDataIngestionService
                             ForwardPe = fd.ForwardPe,
                             PegRatio = fd.PegRatio,
                             PriceToBook = fd.PriceToBook,
+                            RevenuePerShare = fd.RevenuePerShare,
+                            EarningsPerShare = fd.EarningsPerShare,
                             DebtToEquity = fd.DebtToEquity,
                             ProfitMargin = fd.ProfitMargin,
                             OperatingMargin = fd.OperatingMargin,

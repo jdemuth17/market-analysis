@@ -201,7 +201,7 @@
                     </TemplateColumn>
                     <PropertyColumn Property="x => x.Direction" Title="Direction" />
                     <TemplateColumn Title="Confidence">
-                        <CellTemplate>@context.Item.Confidence.ToString("P0")</CellTemplate>
+                        <CellTemplate>@((context.Item.Confidence / 100).ToString("P0"))</CellTemplate>
                     </TemplateColumn>
                     <PropertyColumn Property="x => x.DetectedDate" Title="Detected" />
                     <PropertyColumn Property="x => x.Status" Title="Status" />

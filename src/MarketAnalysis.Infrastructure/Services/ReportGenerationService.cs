@@ -15,6 +15,11 @@ internal record struct FormulaScores(
 
 public class ReportGenerationService : IReportGenerationService
 {
+    /// <summary>All component scores are 0-100 with 50 as neutral, so a pick must score above this.</summary>
+    internal const double NeutralComposite = 50;
+
+    private const int MaxSentimentAgeDays = 7;
+
     private readonly IStockRepository _stockRepo;
     private readonly IPriceHistoryRepository _priceRepo;
     private readonly ITechnicalSignalRepository _technicalRepo;
@@ -146,7 +151,7 @@ public class ReportGenerationService : IReportGenerationService
             {
                 // Formula components are computed for every pick, so the Technical / Fundamental /
                 // Sentiment columns and the pattern always mean the same thing, whichever method ranks it.
-                var scores = ScoreForCategory(category, latestPrice!, fundamental, signals, sentiment, config);
+                var scores = ScoreForCategory(category, fundamental, signals, sentiment, config, reportDate);
 
                 // Check for ML prediction first
                 if (mlPredictions != null &&
@@ -160,7 +165,7 @@ public class ReportGenerationService : IReportGenerationService
                 }
 
                 // Legacy scoring path
-                if (scores.composite < 30) continue; // Minimum threshold
+                if (scores.composite <= NeutralComposite) continue; // Nothing in its favour overall
 
                 var reasoning = new Dictionary<string, object>
                 {
@@ -337,19 +342,22 @@ public class ReportGenerationService : IReportGenerationService
     }
 
     internal static FormulaScores ScoreForCategory(
-            ReportCategory category, PriceHistory latestPrice,
+            ReportCategory category,
             FundamentalSnapshot? fundamental, List<TechnicalSignal> signals,
-            List<SentimentScore> sentiment, UserScanConfig config)
+            List<SentimentScore> sentiment, UserScanConfig config, DateOnly asOf)
     {
-        double techScore = ScoreTechnical(category, latestPrice, signals);
+        var (techScore, topSignal) = TechnicalScorer.Score(category, signals, asOf);
         double fundScore = ScoreFundamental(category, fundamental);
-        double sentScore = ScoreSentiment(sentiment, config.MinSentimentSampleSize);
+        double sentScore = ScoreSentiment(sentiment, config.MinSentimentSampleSize, asOf);
 
         double composite = (techScore * config.TechnicalWeight)
                          + (fundScore * config.FundamentalWeight)
                          + (sentScore * config.SentimentWeight);
 
-        var topSignal = signals.OrderByDescending(s => s.Confidence).FirstOrDefault();
+        // The settings page allows weights that don't add up to 100%; keep the result on 0-100.
+        double totalWeight = config.TechnicalWeight + config.FundamentalWeight + config.SentimentWeight;
+        composite = totalWeight > 0 ? composite / totalWeight : NeutralComposite;
+
         var details = new Dictionary<string, string>();
 
         switch (category)
@@ -379,67 +387,20 @@ public class ReportGenerationService : IReportGenerationService
         );
     }
 
-    private static double ScoreTechnical(ReportCategory category, PriceHistory latestPrice, List<TechnicalSignal> signals)
-    {
-        double score = 0;
-        if (!signals.Any()) return 20; // Base score for no signals
-
-        // Pattern quality
-        var recentSignals = signals.Where(s => s.DetectedDate >= DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-7))).ToList();
-        var bestConfidence = recentSignals.Any() ? recentSignals.Max(s => s.Confidence) : 0;
-
-        score += bestConfidence * 40; // Pattern confidence contributes up to 40
-
-        // Bullish bias
-        var bullishCount = recentSignals.Count(s => s.Direction == SignalDirection.Bullish);
-        var bearishCount = recentSignals.Count(s => s.Direction == SignalDirection.Bearish);
-        if (bullishCount > bearishCount) score += 20;
-        else if (bullishCount == bearishCount && bullishCount > 0) score += 10;
-
-        switch (category)
-        {
-            case ReportCategory.DayTrade:
-                // Favor high-confidence, near-breakout patterns
-                if (bestConfidence > 0.7) score += 20;
-                score += Math.Min(recentSignals.Count * 5, 20); // More signals = more volatile = better for day trade
-                break;
-
-            case ReportCategory.SwingTrade:
-                // Favor patterns in progress
-                var activePatterns = recentSignals.Where(s => s.Status == "forming" || s.Status == "active").ToList();
-                score += activePatterns.Count * 10;
-                break;
-
-            case ReportCategory.ShortTermHold:
-                // Favor confirmed patterns
-                var confirmedPatterns = recentSignals.Where(s => s.Status == "confirmed" || s.Status == "completed").ToList();
-                score += confirmedPatterns.Count * 15;
-                break;
-
-            case ReportCategory.LongTermHold:
-                // Technical is less important for long holds, but trend matters
-                if (bullishCount >= 2) score += 20;
-                break;
-        }
-
-        return Math.Min(score, 100);
-    }
-
     private static double ScoreFundamental(ReportCategory category, FundamentalSnapshot? fundamental)
     {
-        if (fundamental is null) return 30; // Neutral if no data
+        // Day trades don't care about fundamentals
+        if (category == ReportCategory.DayTrade) return 50;
+
+        if (fundamental is null) return 30; // Unknown company: slightly against it
 
         double score = fundamental.CompositeScore; // Already 0-100 from Python
 
         switch (category)
         {
-            case ReportCategory.DayTrade:
-                // Day trades don't care much about fundamentals
-                return 50; // Neutral
-
             case ReportCategory.SwingTrade:
                 // Moderate importance
-                return score * 0.7 + 30; // Compressed range 30-100
+                return 50 + (score - 50) * 0.7; // Compressed range 15-85, neutral stays 50
 
             case ReportCategory.ShortTermHold:
                 // Important
@@ -458,8 +419,12 @@ public class ReportGenerationService : IReportGenerationService
         return score;
     }
 
-    private static double ScoreSentiment(List<SentimentScore> sentiment, int minSampleSize)
+    private static double ScoreSentiment(List<SentimentScore> allSentiment, int minSampleSize, DateOnly asOf)
     {
+        // Mood goes stale quickly; the repository returns the latest record however old it is.
+        var sentiment = allSentiment
+            .Where(s => s.AnalysisDate >= asOf.AddDays(-MaxSentimentAgeDays))
+            .ToList();
         if (!sentiment.Any()) return 50; // Neutral if no data
 
         var totalSamples = sentiment.Sum(s => s.SampleSize);

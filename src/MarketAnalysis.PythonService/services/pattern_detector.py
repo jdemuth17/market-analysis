@@ -49,7 +49,7 @@ class PatternDetector:
         try:
             atr_series = self.df.ta.atr(length=14)
             if atr_series is not None:
-                self.atr = atr_series.fillna(method="bfill").values
+                self.atr = atr_series.bfill().values
                 self.current_atr = float(self.atr[-1]) if len(self.atr) > 0 else 0.0
             else:
                 self.atr = np.zeros(self.n)

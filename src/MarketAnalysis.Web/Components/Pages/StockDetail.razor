@@ -155,7 +155,7 @@ else if (_detail is not null)
                         @foreach (var p in _detail.RecentPatterns)
                         {
                             <MudChip T="string" Color="@(p.Direction == "Bullish" ? MudBlazor.Color.Success : MudBlazor.Color.Error)" Size="MudBlazor.Size.Small" Class="mr-1 mb-1">
-                                @p.PatternType (@(p.Confidence.ToString("P0")))
+                                @p.PatternType (@((p.Confidence / 100).ToString("P0")))
                             </MudChip>
                         }
                     }

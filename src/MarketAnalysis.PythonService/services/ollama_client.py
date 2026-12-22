@@ -46,6 +46,11 @@ class OllamaClient:
         self._consumer_task: Optional[asyncio.Task] = None
         self._running = False
 
+    @property
+    def is_available(self) -> bool:
+        """False when no usable API key is configured."""
+        return self._client is not None
+
     async def chat(self, model: str, messages: list[dict], format_schema: Optional[dict] = None) -> dict:
         """Send chat request to Ollama Cloud with structured output support.
         

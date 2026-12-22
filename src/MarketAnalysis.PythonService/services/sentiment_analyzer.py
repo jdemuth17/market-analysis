@@ -7,6 +7,7 @@ import threading
 from models.sentiment import SentimentResult
 from models.ai_analysis import SentimentAnalysisResponse
 from config import get_settings
+from services.finance_lexicon import FINANCE_LEXICON, normalize_phrases
 from services.ollama_client import OllamaClient, OllamaQueueFullError
 import json
 
@@ -47,6 +48,7 @@ class SentimentAnalyzer:
         if self._vader is None:
             from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
             self._vader = SentimentIntensityAnalyzer()
+            self._vader.lexicon.update(FINANCE_LEXICON)
         return self._vader
 
     @property
@@ -81,7 +83,8 @@ class SentimentAnalyzer:
         if use_vader:
             return self._analyze_vader(texts)
 
-        if self._ollama is None:
+        # A client without an API key exists but cannot answer
+        if self._ollama is None or not self._ollama.is_available:
             return self._analyze_vader(texts)
 
         effective_batch_size = batch_size if batch_size is not None else self._batch_size
@@ -91,10 +94,11 @@ class SentimentAnalyzer:
         try:
             for i in range(0, len(texts), effective_batch_size):
                 batch = texts[i : i + effective_batch_size]
-                cleaned = [t.strip()[:512] for t in batch if t.strip()]
-                if not cleaned: continue
-
-                for text in cleaned:
+                # One result per input, in order: callers pair results with texts by position
+                for text in (t.strip()[:512] for t in batch):
+                    if not text:
+                        results.extend(self._analyze_vader([text]))
+                        continue
                     try:
                         messages = [
                             {"role": "system", "content": "You are a financial sentiment classifier. Analyze the following text and return sentiment scores."},
@@ -137,7 +141,7 @@ class SentimentAnalyzer:
         vader = self._get_vader()
         results = []
         for text in texts:
-            scores = vader.polarity_scores(text)
+            scores = vader.polarity_scores(normalize_phrases(text))
             # VADER returns: neg, neu, pos, compound
             # We map compound to our label and use neg/neu/pos directly
             compound = scores["compound"]

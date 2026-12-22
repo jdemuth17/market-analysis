@@ -48,6 +48,8 @@ class FundamentalData(BaseModel):
     price_to_book: Optional[float] = None
     revenue_per_share: Optional[float] = None
     earnings_per_share: Optional[float] = None
+    revenue_growth: Optional[float] = None  # fraction, year over year (0.10 = +10%)
+    earnings_growth: Optional[float] = None  # fraction, year over year
     debt_to_equity: Optional[float] = None
     profit_margin: Optional[float] = None
     operating_margin: Optional[float] = None

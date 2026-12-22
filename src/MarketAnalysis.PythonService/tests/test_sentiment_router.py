@@ -14,6 +14,7 @@ from main import app
 from models.sentiment import SentimentSource, SentimentText
 
 
+app.state.ollama_client = None  # normally set at startup; None means the word scorer is used
 client = TestClient(app)
 
 

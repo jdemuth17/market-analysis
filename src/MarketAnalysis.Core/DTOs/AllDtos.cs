@@ -48,7 +48,9 @@ public record FundamentalDataDto(
     double? CurrentPrice = null,
     double? TargetMeanPrice = null,
     string? RecommendationKey = null,
-    string? Error = null
+    string? Error = null,
+    double? RevenueGrowth = null,
+    double? EarningsGrowth = null
 );
 
 public record FetchFundamentalsResponseDto(
@@ -78,7 +80,9 @@ public record FundamentalScoreRequestDto(
     double? RevenueGrowth = null,
     double? EarningsGrowth = null,
     double? CurrentPrice = null,
-    double? TargetMeanPrice = null
+    double? TargetMeanPrice = null,
+    double? PriceToBook = null,
+    double? EarningsPerShare = null
 );
 
 public record BatchFundamentalScoreRequestDto(

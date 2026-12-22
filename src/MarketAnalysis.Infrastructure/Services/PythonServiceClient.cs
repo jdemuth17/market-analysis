@@ -117,10 +117,12 @@ public class PythonServiceClient : IPythonServiceClient
                 ProfitMargin: fd.ProfitMargin,
                 ReturnOnEquity: fd.ReturnOnEquity,
                 FreeCashFlow: fd.FreeCashFlow,
-                RevenueGrowth: fd.RevenuePerShare,     // maps to revenue_growth in Python
-                EarningsGrowth: fd.EarningsPerShare,    // maps to earnings_growth in Python
+                RevenueGrowth: fd.RevenueGrowth,
+                EarningsGrowth: fd.EarningsGrowth,
                 CurrentPrice: fd.CurrentPrice,
-                TargetMeanPrice: fd.TargetMeanPrice
+                TargetMeanPrice: fd.TargetMeanPrice,
+                PriceToBook: fd.PriceToBook,
+                EarningsPerShare: fd.EarningsPerShare
             )).ToList()
         );
         var resp = await _http.PostAsJsonAsync("/api/fundamentals/score-batch", payload, JsonOpts);
