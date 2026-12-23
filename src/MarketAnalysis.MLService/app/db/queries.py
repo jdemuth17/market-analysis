@@ -8,7 +8,7 @@ from typing import Optional
 import pandas as pd
 from sqlalchemy import select, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer
 
 from app.db.models import (
     Stock, PriceHistory, TechnicalSignal, FundamentalSnapshot, SentimentScore,
@@ -74,56 +74,6 @@ async def get_price_history_df(
     return df
 
 
-async def get_technical_signals(
-    session: AsyncSession,
-    stock_id: int,
-    since_date: Optional[date] = None,
-) -> list[TechnicalSignal]:
-    query = select(TechnicalSignal).where(TechnicalSignal.StockId == stock_id)
-    if since_date:
-        query = query.where(TechnicalSignal.DetectedDate >= since_date)
-    query = query.order_by(TechnicalSignal.DetectedDate.desc())
-    result = await session.execute(query)
-    return list(result.scalars().all())
-
-
-async def get_latest_fundamental(
-    session: AsyncSession,
-    stock_id: int,
-    as_of_date: Optional[date] = None,
-) -> Optional[FundamentalSnapshot]:
-    query = select(FundamentalSnapshot).where(
-        FundamentalSnapshot.StockId == stock_id
-    )
-    if as_of_date:
-        query = query.where(FundamentalSnapshot.SnapshotDate <= as_of_date)
-    query = query.order_by(FundamentalSnapshot.SnapshotDate.desc()).limit(1)
-    result = await session.execute(query)
-    return result.scalar_one_or_none()
-
-
-async def get_latest_sentiment(
-    session: AsyncSession,
-    stock_id: int,
-    as_of_date: Optional[date] = None,
-) -> list[SentimentScore]:
-    """Get the most recent sentiment scores across all sources."""
-    if not as_of_date:
-        as_of_date = date.today()
-
-    # Get the most recent analysis date within the last 7 days
-    since = as_of_date - timedelta(days=7)
-    query = select(SentimentScore).where(
-        and_(
-            SentimentScore.StockId == stock_id,
-            SentimentScore.AnalysisDate >= since,
-            SentimentScore.AnalysisDate <= as_of_date,
-        )
-    ).order_by(SentimentScore.AnalysisDate.desc())
-    result = await session.execute(query)
-    return list(result.scalars().all())
-
-
 async def get_stock_count(session: AsyncSession) -> int:
     result = await session.execute(
         select(func.count(Stock.Id)).where(Stock.IsActive == True)
@@ -148,30 +98,6 @@ async def get_price_date_range(
 
 # --- Batch Queries for ML Scoring ---
 
-async def get_batch_price_history(
-    session: AsyncSession,
-    stock_ids: list[int],
-    start_date: date,
-    end_date: date,
-) -> dict[int, list[PriceHistory]]:
-    """Fetch price history for multiple stocks in one query."""
-    query = select(PriceHistory).where(
-        and_(
-            PriceHistory.StockId.in_(stock_ids),
-            PriceHistory.Date >= start_date,
-            PriceHistory.Date <= end_date,
-        )
-    ).order_by(PriceHistory.StockId, PriceHistory.Date.desc())
-    
-    result = await session.execute(query)
-    rows = list(result.scalars().all())
-    
-    mapping: dict[int, list[PriceHistory]] = {sid: [] for sid in stock_ids}
-    for r in rows:
-        mapping[r.StockId].append(r)
-    return mapping
-
-
 async def get_batch_technical_signals(
     session: AsyncSession,
     stock_ids: list[int],
@@ -194,59 +120,63 @@ async def get_batch_technical_signals(
     return mapping
 
 
-async def get_batch_latest_fundamentals(
-    session: AsyncSession,
-    stock_ids: list[int],
-    as_of_date: date,
-) -> dict[int, Optional[FundamentalSnapshot]]:
-    """Fetch the single most recent fundamental snapshot for multiple stocks."""
-    # Use a subquery to find the max date per stock_id
-    subq = select(
-        FundamentalSnapshot.StockId,
-        func.max(FundamentalSnapshot.SnapshotDate).label("max_date")
-    ).where(
-        and_(
-            FundamentalSnapshot.StockId.in_(stock_ids),
-            FundamentalSnapshot.SnapshotDate <= as_of_date,
-        )
-    ).group_by(FundamentalSnapshot.StockId).subquery()
-
-    query = select(FundamentalSnapshot).join(
-        subq,
-        and_(
-            FundamentalSnapshot.StockId == subq.c.StockId,
-            FundamentalSnapshot.SnapshotDate == subq.c.max_date
-        )
+async def get_batch_bars(
+    session: AsyncSession, stock_ids: list[int], start_date: date, end_date: date,
+) -> dict[int, pd.DataFrame]:
+    """Daily bars per stock, oldest first."""
+    result = await session.execute(
+        select(PriceHistory.StockId, PriceHistory.Date, PriceHistory.Open, PriceHistory.High,
+               PriceHistory.Low, PriceHistory.Close, PriceHistory.Volume)
+        .where(and_(PriceHistory.StockId.in_(stock_ids),
+                    PriceHistory.Date >= start_date, PriceHistory.Date <= end_date))
+        .order_by(PriceHistory.StockId, PriceHistory.Date)
     )
-    
-    result = await session.execute(query)
-    rows = list(result.scalars().all())
-    
-    mapping: dict[int, Optional[FundamentalSnapshot]] = {sid: None for sid in stock_ids}
-    for r in rows:
-        mapping[r.StockId] = r
-    return mapping
+    bars = pd.DataFrame(
+        [(sid, day, float(o), float(h), float(l), float(c), int(v)) for sid, day, o, h, l, c, v in result],
+        columns=["stock_id", "date", "open", "high", "low", "close", "volume"])
+    return {sid: group.drop(columns="stock_id").reset_index(drop=True) for sid, group in bars.groupby("stock_id")}
 
 
-async def get_batch_latest_sentiment(
-    session: AsyncSession,
-    stock_ids: list[int],
-    as_of_date: date,
+async def get_sector_closes(
+    session: AsyncSession, sectors: set[str], start_date: date, end_date: date,
+) -> pd.DataFrame:
+    """Closes of every active stock in the given sectors: ticker, sector, date, close."""
+    result = await session.execute(
+        select(Stock.Ticker, Stock.Sector, PriceHistory.Date, PriceHistory.Close)
+        .join(PriceHistory, PriceHistory.StockId == Stock.Id)
+        .where(and_(Stock.IsActive == True, Stock.Sector.in_(sectors),
+                    PriceHistory.Date >= start_date, PriceHistory.Date <= end_date))
+    )
+    return pd.DataFrame(
+        [(ticker, sector, day, float(close)) for ticker, sector, day, close in result],
+        columns=["ticker", "sector", "date", "close"])
+
+
+async def get_batch_fundamentals(
+    session: AsyncSession, stock_ids: list[int], as_of_date: date,
+) -> dict[int, list[FundamentalSnapshot]]:
+    """All snapshots up to a date per stock, without the bulky raw data."""
+    result = await session.execute(
+        select(FundamentalSnapshot).options(defer(FundamentalSnapshot.RawData))
+        .where(and_(FundamentalSnapshot.StockId.in_(stock_ids), FundamentalSnapshot.SnapshotDate <= as_of_date))
+    )
+    return _group_by_stock(result.scalars())
+
+
+async def get_batch_sentiment(
+    session: AsyncSession, stock_ids: list[int], start_date: date, end_date: date,
 ) -> dict[int, list[SentimentScore]]:
-    """Fetch recent sentiment scores for multiple stocks in one query."""
-    since = as_of_date - timedelta(days=7)
-    query = select(SentimentScore).where(
-        and_(
+    """Sentiment records in a date range per stock."""
+    result = await session.execute(
+        select(SentimentScore).where(and_(
             SentimentScore.StockId.in_(stock_ids),
-            SentimentScore.AnalysisDate >= since,
-            SentimentScore.AnalysisDate <= as_of_date,
-        )
-    ).order_by(SentimentScore.StockId, SentimentScore.AnalysisDate.desc())
-    
-    result = await session.execute(query)
-    rows = list(result.scalars().all())
-    
-    mapping: dict[int, list[SentimentScore]] = {sid: [] for sid in stock_ids}
-    for r in rows:
-        mapping[r.StockId].append(r)
-    return mapping
+            SentimentScore.AnalysisDate >= start_date, SentimentScore.AnalysisDate <= end_date))
+    )
+    return _group_by_stock(result.scalars())
+
+
+def _group_by_stock(rows) -> dict[int, list]:
+    grouped: dict[int, list] = {}
+    for row in rows:
+        grouped.setdefault(row.StockId, []).append(row)
+    return grouped

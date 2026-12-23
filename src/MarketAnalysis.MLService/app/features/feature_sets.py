@@ -95,6 +95,12 @@ FEATURE_GROUPS = {
 }
 
 
+# Kept in the dataset but never given to a model. The training history is analyzed for patterns every
+# 30 bars and live stocks every day, so this counts days since our own last analysis, not anything
+# about the stock, and it is always 0 live.
+NOT_MODEL_INPUTS = {"days_since_pattern"}
+
+
 def model_feature_columns(available=None, groups=None) -> list[str]:
     """
     Feature columns the models train on, in ALL_FEATURES order. Restricted to `available`
@@ -104,7 +110,7 @@ def model_feature_columns(available=None, groups=None) -> list[str]:
     unknown = [g for g in groups if g not in FEATURE_GROUPS]
     if unknown:
         raise ValueError(f"Unknown feature groups {unknown}; expected some of {list(FEATURE_GROUPS)}")
-    chosen = {c for g in groups for c in FEATURE_GROUPS[g]}
+    chosen = {c for g in groups for c in FEATURE_GROUPS[g]} - NOT_MODEL_INPUTS
     cols = [c for c in ALL_FEATURES if c in chosen]
     if available is not None:
         available = set(available)

@@ -330,9 +330,15 @@ public record MLDriftAlertDto(
     string Severity
 );
 
+public record MLModelsLoadedDto(
+    List<string> XgboostModels,
+    List<string> LstmModels,
+    bool HasEnsembleWeights
+);
+
 public record MLMonitorResponseDto(
     string Status,
-    Dictionary<string, bool> ModelsLoaded,
+    MLModelsLoadedDto ModelsLoaded,
     Dictionary<string, object> PredictionStats,
     List<MLDriftAlertDto> DriftAlerts,
     string? LastTrained

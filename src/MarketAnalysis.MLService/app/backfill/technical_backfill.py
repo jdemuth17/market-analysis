@@ -154,7 +154,8 @@ async def run_technical_backfill(start_date: str):
 
                     if detected:
                         async with async_session() as session:
-                            for pattern in detected:
+                            # One signal per type is kept, so store the strongest of each first
+                            for pattern in sorted(detected, key=lambda p: -float(p.get("confidence", 50))):
                                 pattern_type = PATTERN_MAP.get(
                                     pattern.get("pattern_type", ""), pattern.get("pattern_type", "")
                                 )

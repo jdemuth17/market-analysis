@@ -370,6 +370,8 @@ async def _run_training(job_id: str, models: list[str], categories: list[str]):
         with open(summary_path, "w") as f:
             json.dump(summary, f, indent=2, default=str)
 
+        model_registry.load_metadata(model_dir)
+
         # Archive to history for performance tracking
         history_dir = model_dir / "history"
         history_dir.mkdir(parents=True, exist_ok=True)

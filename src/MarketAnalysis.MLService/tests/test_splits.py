@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from app.features.feature_sets import (
-    ALL_FEATURES, FUNDAMENTAL_FEATURES, SENTIMENT_FEATURES, SECTOR_FEATURES, TECHNICAL_FEATURES,
+    ALL_FEATURES, FUNDAMENTAL_FEATURES, NOT_MODEL_INPUTS, SENTIMENT_FEATURES, SECTOR_FEATURES, TECHNICAL_FEATURES,
     model_feature_columns,
 )
 from app.models.splits import (
@@ -87,7 +87,7 @@ def test_align_rejects_duplicate_keys():
 
 def test_default_model_features_exclude_fundamentals_and_sentiment():
     cols = model_feature_columns()
-    assert cols == TECHNICAL_FEATURES + SECTOR_FEATURES
+    assert cols == [c for c in TECHNICAL_FEATURES + SECTOR_FEATURES if c not in NOT_MODEL_INPUTS]
     assert not set(cols) & set(FUNDAMENTAL_FEATURES + SENTIMENT_FEATURES)
 
 
@@ -95,7 +95,8 @@ def test_model_features_follow_groups_and_available_columns():
     cols = model_feature_columns(available=["rsi_14", "news_positive", "pe_ratio"],
                                  groups=["technical", "sentiment"])
     assert cols == ["rsi_14", "news_positive"]
-    assert model_feature_columns(groups=list(("technical", "fundamental", "sentiment", "sector"))) == ALL_FEATURES
+    assert model_feature_columns(groups=list(("technical", "fundamental", "sentiment", "sector"))) == [
+        c for c in ALL_FEATURES if c not in NOT_MODEL_INPUTS]
     with pytest.raises(ValueError):
         model_feature_columns(groups=["mood"])
 

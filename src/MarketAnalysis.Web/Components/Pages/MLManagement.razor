@@ -42,10 +42,15 @@
                     
                     <MudText Typo="Typo.subtitle2" Class="mt-4 mb-1">Loaded Models</MudText>
                     <div class="d-flex flex-wrap gap-1">
-                        @foreach (var model in _monitor.ModelsLoaded)
+                        @foreach (var category in Enum.GetNames<ReportCategory>())
                         {
-                            <MudChip T="string" Size="Size.Small" Color="@(model.Value ? Color.Success : Color.Default)" Variant="Variant.Outlined">
-                                @model.Key
+                            var loaded = new[]
+                            {
+                                _monitor.ModelsLoaded.XgboostModels.Contains(category) ? "XGBoost" : null,
+                                _monitor.ModelsLoaded.LstmModels.Contains(category) ? "LSTM" : null,
+                            }.Where(m => m is not null).ToList();
+                            <MudChip T="string" Size="Size.Small" Color="@(loaded.Count > 0 ? Color.Success : Color.Default)" Variant="Variant.Outlined">
+                                @category: @(loaded.Count > 0 ? string.Join(" + ", loaded) : "not trained")
                             </MudChip>
                         }
                     </div>

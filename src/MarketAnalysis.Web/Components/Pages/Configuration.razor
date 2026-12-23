@@ -119,8 +119,9 @@ else if (_config is not null)
                     <MudSwitch @bind-Value="_config.UseMlScoring" Color="Color.Primary"
                                Label="Use ML Ensemble Scoring" />
                     <MudText Typo="Typo.body2" Class="mt-2" Style="color: var(--mud-palette-text-secondary);">
-                        When enabled, reports use trained XGBoost models instead of the legacy
+                        When enabled, reports rank stocks with the trained models (XGBoost and LSTM) instead of the legacy
                         weighted-average scoring. The Weights tab settings are ignored when ML scoring is active.
+                        Train the models first (ML Management page). Stocks with less than 200 days of prices are left out.
                     </MudText>
                 </MudItem>
                 <MudItem xs="12" Class="mt-2">

@@ -97,6 +97,10 @@ def test_training_uses_configured_features_and_date_split(workdir):
     assert ens["paired_rows"] > 100
     assert summary["metrics"]["xgboost_swingtrade"]["auc"] > 0.6
 
+    # The status page shows the new models without a restart
+    assert model_registry.get_training_date() == summary["trained_at"]
+    assert model_registry.get_model_metadata("SwingTrade") == meta
+
 
 def test_calibration_runs_on_paired_predictions(workdir):
     _train(["SwingTrade"])

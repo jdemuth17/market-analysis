@@ -42,23 +42,11 @@ class ModelRegistry:
                 logger.info(f"Loaded XGBoost model: {category}")
                 loaded += 1
 
-            # XGBoost metadata
-            meta_path = self.model_dir / f"xgboost_{category.lower()}_metadata.json"
-            if meta_path.exists():
-                with open(meta_path) as f:
-                    self._model_metadata[category] = json.load(f)
-
             # LSTM
             lstm_path = self.model_dir / f"lstm_{category.lower()}.pt"
             if lstm_path.exists():
                 self._load_lstm(category, lstm_path)
                 loaded += 1
-
-            # LSTM metadata
-            lstm_meta_path = self.model_dir / f"lstm_{category.lower()}_metadata.json"
-            if lstm_meta_path.exists():
-                with open(lstm_meta_path) as f:
-                    self._lstm_metadata[category] = json.load(f)
 
         # Ensemble weights
         weights_path = self.model_dir / "ensemble_weights.json"
@@ -84,16 +72,23 @@ class ModelRegistry:
                 self.calibration_thresholds = data.get("thresholds", {})
             logger.info(f"Loaded calibration thresholds for {list(self.calibration_thresholds.keys())}")
 
-        # Training summary
-        summary_path = self.model_dir / "training_summary.json"
-        if summary_path.exists():
-            with open(summary_path) as f:
-                self._training_summary = json.load(f)
+        self.load_metadata(self.model_dir)
 
         if loaded == 0:
             logger.warning("No trained models found. Run backfill + training first.")
         else:
             logger.info(f"Loaded {loaded} model artifacts")
+
+    def load_metadata(self, model_dir: Path) -> None:
+        """Load the training date and accuracy figures; also called after training so they are current."""
+        for category in CATEGORIES:
+            for kind, store in (("xgboost", self._model_metadata), ("lstm", self._lstm_metadata)):
+                path = model_dir / f"{kind}_{category.lower()}_metadata.json"
+                if path.exists():
+                    store[category] = json.loads(path.read_text())
+        summary_path = model_dir / "training_summary.json"
+        if summary_path.exists():
+            self._training_summary = json.loads(summary_path.read_text())
 
     def _load_lstm(self, category: str, path: Path):
         """Load a PyTorch LSTM model."""
@@ -160,11 +155,14 @@ class ModelRegistry:
         """Return LSTM training metadata for a specific category."""
         return self._lstm_metadata.get(category)
 
-    def get_calibration_threshold(self, category: str) -> Optional[float]:
-        """Return the ensemble decision threshold (0-1) for a category, or None if not calibrated."""
+    def get_calibration_threshold(self, category: str, model: str = "ensemble") -> Optional[float]:
+        """
+        Decision threshold (0-1) for a category, or None if not calibrated. `model` is "ensemble" or
+        "xgboost" and must match how the score was made: the two are on different scales.
+        """
         cat = self.calibration_thresholds.get(category)
         if cat:
-            return cat.get("ensemble")
+            return cat.get(model)
         return None
 
     def get_status(self) -> dict:

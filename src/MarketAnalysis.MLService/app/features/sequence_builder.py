@@ -44,15 +44,7 @@ def build_sequences(
     y_reg_list = []
 
     for i in range(seq_len, n_rows):
-        seq = features[i - seq_len:i]
-
-        # Z-score normalize within each sequence
-        mean = seq.mean(axis=0)
-        std = seq.std(axis=0)
-        std[std == 0] = 1  # avoid division by zero
-        seq_normalized = (seq - mean) / std
-
-        sequences.append(seq_normalized)
+        sequences.append(normalize_sequence(features[i - seq_len:i]))
 
         if labels_df is not None:
             y_class_list.append(labels_df.iloc[i].values[0])  # first label col
@@ -65,6 +57,24 @@ def build_sequences(
 
     logger.info(f"Built {len(sequences)} sequences of shape ({seq_len}, {features.shape[1]})")
     return X, y_class, y_reg
+
+
+def normalize_sequence(seq: np.ndarray) -> np.ndarray:
+    """Z-score each feature within one sequence. Used for training and live."""
+    std = seq.std(axis=0)
+    std[std == 0] = 1  # avoid division by zero
+    return (seq - seq.mean(axis=0)) / std
+
+
+def live_sequence(recent: pd.DataFrame, feature_cols: list[str], sequence_length: int = None) -> Optional[np.ndarray]:
+    """
+    LSTM input for the last row of `recent`, or None if there are too few rows. As in
+    build_training_sequences, it covers the rows before the one being predicted for.
+    """
+    seq_len = sequence_length or settings.lstm_sequence_length
+    if len(recent) < seq_len + 1:
+        return None
+    return normalize_sequence(recent[feature_cols].values.astype(np.float32)[-seq_len - 1:-1])
 
 
 def build_training_sequences(
@@ -124,14 +134,7 @@ def build_training_sequences(
             if np.isnan(labels[i]):
                 continue
 
-            seq = features[i - seq_len:i]
-            # Z-score normalize within each sequence
-            mean = seq.mean(axis=0)
-            std = seq.std(axis=0)
-            std[std == 0] = 1
-            seq_normalized = (seq - mean) / std
-
-            all_X.append(seq_normalized)
+            all_X.append(normalize_sequence(features[i - seq_len:i]))
             all_y_class.append(labels[i])
             key_tickers.append(ticker)
             key_dates.append(dates[i])

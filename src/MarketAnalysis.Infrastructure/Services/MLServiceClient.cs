@@ -10,6 +10,9 @@ namespace MarketAnalysis.Infrastructure.Services;
 
 public class MLServiceClient : IMLServiceClient
 {
+    /// <summary>Tickers per request: the service accepts up to 500, and smaller requests stay well inside the timeout.</summary>
+    internal const int PredictBatchSize = 200;
+
     private readonly HttpClient _http;
     private readonly ILogger<MLServiceClient> _logger;
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -28,18 +31,32 @@ public class MLServiceClient : IMLServiceClient
     public async Task<MLPredictResponseDto> PredictAsync(
         List<string> tickers, List<ReportCategory> categories, bool includeShap = true)
     {
-        var payload = new
-        {
-            tickers,
-            categories = categories.Select(c => c.ToString()).ToList(),
-            include_shap = includeShap,
-        };
-
         _logger.LogInformation("ML predict: {Count} tickers, {Categories}", tickers.Count, string.Join(",", categories));
 
-        var resp = await _http.PostAsJsonAsync("/api/ml/predict", payload, JsonOpts);
-        resp.EnsureSuccessStatusCode();
-        return (await resp.Content.ReadFromJsonAsync<MLPredictResponseDto>(JsonOpts))!;
+        // A stock's score doesn't depend on which others are in the request, so batches can be joined.
+        // If one batch fails the whole call fails: half-scored reports would be misleading.
+        var batches = new List<MLPredictResponseDto>();
+        foreach (var batch in tickers.Distinct().Chunk(PredictBatchSize))
+        {
+            var payload = new
+            {
+                tickers = batch,
+                categories = categories.Select(c => c.ToString()).ToList(),
+                include_shap = includeShap,
+            };
+
+            var resp = await _http.PostAsJsonAsync("/api/ml/predict", payload, JsonOpts);
+            if (!resp.IsSuccessStatusCode)
+                throw new HttpRequestException(
+                    $"ML service returned {(int)resp.StatusCode}: {await resp.Content.ReadAsStringAsync()}", null, resp.StatusCode);
+            batches.Add((await resp.Content.ReadFromJsonAsync<MLPredictResponseDto>(JsonOpts))!);
+        }
+
+        return new MLPredictResponseDto(
+            batches.SelectMany(b => b.Predictions).ToList(),
+            batches.Sum(b => b.TotalTickers),
+            categories.Select(c => c.ToString()).ToList(),
+            batches.LastOrDefault()?.ModelVersion);
     }
 
     public async Task<MLPerformanceResponseDto> GetPerformanceAsync()

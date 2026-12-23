@@ -36,6 +36,14 @@ else if (_report is not null)
         </MudItem>
     </MudGrid>
 
+    @if (_formulaInsteadOfMl)
+    {
+        <MudAlert Severity="Severity.Warning" Class="mb-4">
+            ML scoring is switched on, but the ML models could not score this scan, so these picks are ranked by the formula.
+            Check that the ML service is running and its models are trained (ML Management page).
+        </MudAlert>
+    }
+
     <MudDataGrid Items="@_report.Entries" Dense="true" Hover="true" Striped="true"
                  RowClick="@((DataGridRowClickEventArgs<ScanReportEntryDto> args) => Nav.NavigateTo($"/stock/{args.Item.Ticker}"))"
                  RowStyle="cursor:pointer;" ShowDetailsButton="true">
@@ -113,6 +121,7 @@ else
 
     private ScanReportDto? _report;
     private bool _loading = true;
+    private bool _formulaInsteadOfMl;
     private string _categoryName = "";
     private List<BreadcrumbItem> _breadcrumbs = new();
 
@@ -166,6 +175,8 @@ else
                 var full = await ReportRepo.GetWithEntriesAsync(latest.Id);
                 if (full is not null)
                 {
+                    _formulaInsteadOfMl = full.Entries.Any(e => e.ScoringMethod == "legacy_weighted")
+                        && System.Text.Json.JsonSerializer.Deserialize<UserScanConfig>(full.ConfigSnapshot)?.UseMlScoring == true;
                     var entries = full.Entries.OrderBy(e => e.Rank).Select(e => new ScanReportEntryDto(
                         e.Id, e.Stock.Ticker, e.Stock.Name, e.CurrentPrice,
                         e.CompositeScore, e.TechnicalScore, e.FundamentalScore, e.SentimentScore,

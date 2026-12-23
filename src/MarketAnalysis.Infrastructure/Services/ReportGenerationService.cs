@@ -123,12 +123,12 @@ public class ReportGenerationService : IReportGenerationService
                 }
                 else
                 {
-                    _logger.LogWarning("ML service unhealthy, falling back to legacy scoring");
+                    _logger.LogError("ML scoring is on but the ML service is not reachable; these reports use the formula instead");
                 }
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "ML scoring failed, falling back to legacy scoring");
+                _logger.LogError(ex, "ML scoring is on but failed; these reports use the formula instead");
             }
         }
 
@@ -146,6 +146,10 @@ public class ReportGenerationService : IReportGenerationService
             };
 
             var entries = new List<ScanReportEntry>();
+            // One report ranks by one method: the two scores are on different scales.
+            var rankByMl = mlPredictions?.Keys.Any(k => k.category == category) == true;
+            if (config.UseMlScoring && !rankByMl)
+                _logger.LogWarning("No ML scores for {Category}; ranking it by the formula", category);
 
             foreach (var (stock, latestPrice, fundamental, signals, sentiment) in filteredStocks)
             {
@@ -153,10 +157,11 @@ public class ReportGenerationService : IReportGenerationService
                 // Sentiment columns and the pattern always mean the same thing, whichever method ranks it.
                 var scores = ScoreForCategory(category, fundamental, signals, sentiment, config, reportDate);
 
-                // Check for ML prediction first
-                if (mlPredictions != null &&
-                    mlPredictions.TryGetValue((stock.Ticker, category), out var mlPred))
+                if (rankByMl)
                 {
+                    // The models can't score stocks with under 200 days of prices or with old prices
+                    if (!mlPredictions!.TryGetValue((stock.Ticker, category), out var mlPred)) continue;
+
                     var threshold = mlPred.OptimalThreshold ?? 30;
                     if (mlPred.EnsembleScore < threshold) continue; // Below the calibrated cut-off
 
@@ -205,7 +210,7 @@ public class ReportGenerationService : IReportGenerationService
 
             _logger.LogInformation("Report {Category}: {Matches} matches ({Method})",
                 category, ranked.Count,
-                mlPredictions != null ? "ML" : "legacy");
+                rankByMl ? "ML" : "legacy");
         }
 
         // Auto-generate AI reports for top stocks per category
