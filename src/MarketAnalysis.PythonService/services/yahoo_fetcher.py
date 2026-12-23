@@ -111,6 +111,11 @@ class YahooFetcher:
             if not info or "symbol" not in info:
                 return FundamentalData(ticker=ticker_symbol, error="No info returned")
 
+            # When Yahoo throttles, it can return the quote without the company profile and financials.
+            # Report that as a failure so the next scan asks again instead of scoring half the data.
+            if info.get("quoteType") == "EQUITY" and not info.get("sector"):
+                return FundamentalData(ticker=ticker_symbol, error="Incomplete data returned")
+
             return FundamentalData(
                 ticker=ticker_symbol,
                 company_name=info.get("longName") or info.get("shortName"),
@@ -155,8 +160,8 @@ class YahooFetcher:
         successful = 0
         failed = 0
 
-        # Use 10 parallel workers — Yahoo tolerates moderate concurrency
-        max_workers = 10
+        # Keep this low: a live scan with 50 lookups at once got refused for most stocks
+        max_workers = 4
         logger.info(f"Fetching fundamentals for {len(tickers)} tickers ({max_workers} parallel workers)")
 
         with ThreadPoolExecutor(max_workers=max_workers) as executor:

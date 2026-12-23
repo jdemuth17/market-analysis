@@ -166,7 +166,9 @@ public class MarketDataIngestionService : IMarketDataIngestionService
 
         if (tickersToFetch.Count == 0) return;
 
-        var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = 5 };
+        // One batch at a time: the Python service already runs lookups in parallel, and Yahoo refuses bursts.
+        var parallelOptions = new ParallelOptions { MaxDegreeOfParallelism = 1 };
+        var missing = 0;
 
         await Parallel.ForEachAsync(tickersToFetch.Chunk(50), parallelOptions, async (batch, ct) =>
         {
@@ -261,14 +263,23 @@ public class MarketDataIngestionService : IMarketDataIngestionService
                 }
 
                 foreach (var fd in response.Data.Where(d => d.Error is not null))
+                {
+                    missing++;
                     _progress.IncrementTicker();
+                }
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Fundamentals fetch failed for batch: {Message}", ex.Message);
+                missing += batch.Length;
                 foreach (var _ in batch) _progress.IncrementTicker();
             }
         });
+
+        if (missing > 0)
+            _logger.LogWarning(
+                "No company data for {Missing} of {Total} stocks (Yahoo may be limiting requests). " +
+                "Running the scan again fetches only the missing ones.", missing, tickersToFetch.Count);
     }
 
     public async Task IngestTechnicalsAsync(List<string> tickers, UserScanConfig config)

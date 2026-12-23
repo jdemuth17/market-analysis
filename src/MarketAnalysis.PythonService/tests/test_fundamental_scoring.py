@@ -62,3 +62,12 @@ def test_yahoo_growth_rates_are_fetched_separately_from_per_share_amounts():
         data = YahooFetcher._fetch_single_fundamental("X")
     assert (data.revenue_growth, data.earnings_growth) == (-0.05, 0.1)
     assert (data.revenue_per_share, data.earnings_per_share) == (25.0, 6.5)
+
+
+def test_half_empty_yahoo_answer_is_a_failure_so_it_is_retried():
+    info = {"symbol": "X", "quoteType": "EQUITY", "trailingPE": 20.0}
+    with patch("services.yahoo_fetcher.yf.Ticker") as ticker:
+        ticker.return_value.info = info
+        assert YahooFetcher._fetch_single_fundamental("X").error
+        ticker.return_value.info = {**info, "quoteType": "ETF"}  # funds have no sector
+        assert YahooFetcher._fetch_single_fundamental("X").error is None
