@@ -57,7 +57,7 @@ async def _fallback_ticker_fetch() -> set[str]:
 
     try:
         # NASDAQ 100
-        tables = pd.read_html("https://en.wikipedia.org/wiki/Nasdaq-100")
+        tables = pd.read_html("https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies")
         if tables:
             for table in tables:
                 if "Ticker" in table.columns:

@@ -17,9 +17,13 @@ _HEADERS = {
 }
 
 
+# Wikipedia asks automated clients to identify themselves and throttles ones posing as browsers
+_WIKIPEDIA_HEADERS = {"User-Agent": "MarketAnalysis/1.0 (weekly index constituents lookup)"}
+
+
 def _fetch_html(url: str) -> str:
-    """Fetch HTML from a URL with a proper User-Agent header."""
-    resp = requests.get(url, headers=_HEADERS, timeout=30, verify=certifi.where())
+    """Fetch a Wikipedia page."""
+    resp = requests.get(url, headers=_WIKIPEDIA_HEADERS, timeout=30, verify=certifi.where())
     resp.raise_for_status()
     return resp.text
 
@@ -76,10 +80,9 @@ def get_nasdaq100_tickers(use_cache: bool = True) -> list[str]:
             return json.load(f)
 
     try:
-        url = "https://en.wikipedia.org/wiki/Nasdaq-100"
+        url = "https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies"
         html = _fetch_html(url)
         tables = pd.read_html(StringIO(html))
-        # The ticker table is usually the 4th table on the page
         for table in tables:
             if "Ticker" in table.columns:
                 tickers = sorted(table["Ticker"].str.replace(".", "-", regex=False).tolist())
