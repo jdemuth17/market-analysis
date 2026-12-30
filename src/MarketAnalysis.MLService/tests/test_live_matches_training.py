@@ -36,8 +36,8 @@ def _bars(rng, n, end=AS_OF):
     })
 
 
-def _signal(day, kind, direction, confidence):
-    return NS(DetectedDate=day, PatternType=kind, Direction=direction, Confidence=confidence)
+def _signal(day, kind, direction, confidence, status="forming"):
+    return NS(DetectedDate=day, PatternType=kind, Direction=direction, Confidence=confidence, Status=status)
 
 
 class Market:
@@ -162,6 +162,20 @@ def test_repeated_daily_scans_do_not_add_up():
     bars = _bars(np.random.default_rng(1), 260)
     daily = [_signal(d, "BullFlag", "Bullish", 80.0) for d in bars["date"].tail(30)]
     assert build_feature_frame(bars, daily, [], [], None)["num_active_patterns"].iloc[-1] == 1.0
+
+
+def test_failed_patterns_are_ignored_but_still_replace_the_older_analysis():
+    bars = _bars(np.random.default_rng(1), 260)
+    days = bars["date"].tolist()
+    old = _signal(days[-10], "BullFlag", "Bullish", 80.0)
+    failed = _signal(days[-1], "BullFlag", "Bullish", 95.0, status="failed")
+
+    def patterns(*signals):
+        row = build_feature_frame(bars, list(signals), [], [], None).iloc[-1]
+        return tuple(row[["best_pattern_confidence", "best_pattern_direction", "num_active_patterns"]])
+
+    assert patterns(old, failed) == (0.0, 0.0, 0.0)
+    assert patterns(old, failed, _signal(days[-1], "DoubleTop", "Bearish", 60.0)) == (0.6, -1.0, 1.0)
 
 
 def test_rows_never_use_later_data(market):

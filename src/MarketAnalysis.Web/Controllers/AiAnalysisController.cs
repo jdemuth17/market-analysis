@@ -78,7 +78,7 @@ public class AiAnalysisController : ControllerBase
             prices.Select(p => new OHLCVBarDto(p.Date, p.Open, p.High, p.Low, p.Close, p.AdjClose, p.Volume)).ToList(),
             new Dictionary<string, object>
             {
-                ["detected_patterns"] = technicals.Select(t => new { pattern_type = t.PatternType.ToString(), confidence = t.Confidence }).ToList()
+                ["detected_patterns"] = AiPredictionMapper.DescribePatterns(technicals, DateOnly.FromDateTime(DateTime.UtcNow))
             },
             new Dictionary<string, object>
             {

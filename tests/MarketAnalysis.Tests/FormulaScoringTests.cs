@@ -88,6 +88,33 @@ public class FormulaScoringTests
         Assert.Equal(PatternType.BullFlag, top!.PatternType);
     }
 
+    [Fact]
+    public void PatternsWithoutATrackRecordOnlyNudgeTheScore()
+    {
+        const ReportCategory c = ReportCategory.SwingTrade;
+        Assert.InRange(Technical(c, Signal(SignalDirection.Bullish, 100, PatternType.CupAndHandle)), 50.1, 60);
+        Assert.True(Technical(c, Signal(SignalDirection.Bearish, 80, PatternType.HeadAndShoulders)) < 35);
+        Assert.Equal(50, Technical(c, Signal(SignalDirection.Bearish, 90, PatternType.BearFlag, "confirmed")));
+    }
+
+    [Fact]
+    public void AiGetsOnlyTheLivePatternsWithTheirLevels()
+    {
+        var live = Signal(SignalDirection.Bullish, 70, PatternType.BullFlag);
+        live.KeyPriceLevels = "{\"breakout\":89.4,\"fail\":84.1}";
+        var pattern = Assert.Single(AiPredictionMapper.DescribePatterns(new[]
+        {
+            live, Signal(SignalDirection.Bullish, 90, status: "failed"),
+            Signal(SignalDirection.Bullish, 90, PatternType.CupAndHandle, detectedDaysAgo: 3),
+        }, Today));
+        Assert.Equal(("BullFlag", "bullish", "forming", 89.4),
+            (pattern.PatternType, pattern.Direction, pattern.Status, pattern.KeyLevels["breakout"]));
+    }
+
+    [Fact]
+    public void DayTradesAreOffByDefault() =>
+        Assert.DoesNotContain(ReportCategory.DayTrade, new UserScanConfig().EnabledCategories);
+
     private static FundamentalSnapshot Company(double score) => new()
     {
         CompositeScore = score, ValueScore = score, QualityScore = score, GrowthScore = score, SafetyScore = score,

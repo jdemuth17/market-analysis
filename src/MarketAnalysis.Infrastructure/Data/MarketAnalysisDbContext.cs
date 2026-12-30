@@ -261,7 +261,7 @@ public class MarketAnalysisDbContext : DbContext
             FundamentalWeight = 0.35,
             SentimentWeight = 0.25,
             EnabledPatterns = Enum.GetValues<PatternType>(),
-            EnabledCategories = Enum.GetValues<ReportCategory>(),
+            EnabledCategories = new[] { ReportCategory.SwingTrade, ReportCategory.ShortTermHold, ReportCategory.LongTermHold },
             EnabledSentimentSources = Enum.GetValues<SentimentSource>(),
             EnabledIndicators = new[]
             {

@@ -1,774 +1,362 @@
 """
-Custom chart pattern detection using pivot-point identification and geometric rule validation.
+Chart patterns for swing trades: setups that take about one week to six months to form.
 
-Detects: Double Top, Double Bottom, Head & Shoulders (and inverse), Bull/Bear Flag,
-Ascending/Descending/Symmetrical Triangle, Rising/Falling Wedge, Pennant, Cup and Handle.
+Each pattern is a rule that looks at the bars up to one day and either describes a setup (where it
+breaks out, where it is dead) or finds nothing. `track` walks through the days in order: a setup is
+forming until a close beyond its breakout level confirms it, or one beyond its fail level kills it.
+No rule sees a later bar, so the live scan and the backtest (tools/pattern_backtest.py) run the same code.
+
+Prices are handled as logarithms, so every distance is a percentage and a $5 and a $500 stock are
+treated alike. Bearish patterns are the bullish rules applied to the chart turned upside down.
 """
+
+import logging
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
+from typing import Callable, Iterator, Optional
 
 import numpy as np
 import pandas as pd
-import pandas_ta as ta
-from scipy.signal import argrelextrema
-import logging
-from datetime import date
-from typing import Optional
 
-from models.technicals import (
-    PatternType, SignalDirection, PatternStatus, DetectedPattern,
-)
+from models.technicals import DetectedPattern, PatternStatus, PatternType, SignalDirection
 
 logger = logging.getLogger(__name__)
 
+LOOKBACK_BARS = 190      # longest cup with its handle, plus the warm-up below
+WARM_UP_BARS = 40        # days replayed before the last one, to know what already broke out
+REPORT_BARS = 10         # a breakout or failure is reported for this many bars
+EXPIRE_BARS = 10         # a setup that stops fitting its rule is dropped after this many bars
+
+
+@dataclass(frozen=True)
+class Setup:
+    """A pattern in progress. Prices are logarithms, upside down for bearish patterns."""
+    start: int           # first bar of the whole pattern
+    base: int            # first bar that must be newer than the previous breakout
+    breakout: float
+    fail: float
+    height: float        # expected move after the breakout
+    quality: float       # 0-1
+
+
+class Series:
+    """Bars prepared for the rules. Pivot p of order k is only known from bar p + k on."""
+
+    def __init__(self, high, low, close, volume, flipped: bool = False):
+        high, low, close = (np.log(np.asarray(a, dtype=float)) for a in (high, low, close))
+        self.sign = -1.0 if flipped else 1.0
+        self.high, self.low, self.close = (-low, -high, -close) if flipped else (high, low, close)
+        self.volume = np.asarray(volume, dtype=float)
+        self.n = len(close)
+        previous = np.concatenate([self.close[:1], self.close[:-1]])
+        true_range = np.maximum(self.high, previous) - np.minimum(self.low, previous)
+        self.atr = pd.Series(true_range).rolling(14, min_periods=1).mean().to_numpy()
+        self.highs = {k: _pivots(self.high, k) for k in (3, 5)}
+        self.lows = {k: _pivots(-self.low, k) for k in (3, 5)}
+        self._channels: dict[int, list] = {}
+
+    def pivots(self, side: dict, order: int, first: int, end: int) -> list[int]:
+        """Pivots from bar `first` that were already known at bar `end`."""
+        found = side[order]
+        return found[bisect_left(found, first):bisect_right(found, end - order)]
+
+    def price(self, value: float) -> float:
+        return float(np.exp(self.sign * value))
+
+    def channels(self, end: int) -> list:
+        """Lines through the highs and lows of the last 12, 8, 5 and 3 weeks that contain the price."""
+        if end not in self._channels:
+            self._channels[end] = [c for bars in (60, 40, 25, 15) if (c := self._channel(end, bars))]
+        return self._channels[end]
+
+    def _channel(self, end: int, bars: int):
+        start = end - bars + 1
+        if start < 0:
+            return None
+        tops = self.pivots(self.highs, 3, start, end)
+        bottoms = self.pivots(self.lows, 3, start, end)
+        if len(tops) < 2 or len(bottoms) < 2:
+            return None
+        x = np.arange(start, end + 1)
+        upper, lower = _line(tops, self.high, x), _line(bottoms, self.low, x)
+        width = upper[0] - lower[0]
+        if width < max(0.05, 3 * self.atr[end]) or upper[-1] <= lower[-1]:
+            return None
+        slack = self.atr[end]
+        if (self.high[start:end + 1] - upper).max() > slack or (lower - self.low[start:end + 1]).max() > slack:
+            return None
+        if not lower[-1] < self.close[end] < upper[-1]:
+            return None
+        touches = min(len(tops) + len(bottoms), 8) / 8
+        return start, width, (upper[-1] - upper[0]) / width, (lower[-1] - lower[0]) / width, upper[-1], lower[-1], touches
+
+
+def _pivots(values: np.ndarray, order: int) -> list[int]:
+    """Bars at least as high as the `order` bars on each side."""
+    if len(values) < 2 * order + 1:
+        return []
+    windows = np.lib.stride_tricks.sliding_window_view(values, 2 * order + 1)
+    return [int(i) + order for i in np.flatnonzero(windows.argmax(axis=1) == order)]
+
+
+def _line(points: list[int], values: np.ndarray, x: np.ndarray) -> np.ndarray:
+    px = np.asarray(points, dtype=float)
+    py = values[points]
+    dx = px - px.mean()
+    slope = (dx * (py - py.mean())).sum() / (dx * dx).sum()
+    return py.mean() + slope * (x - px.mean())
+
+
+def _slope(values: np.ndarray) -> float:
+    x = np.arange(len(values)) - (len(values) - 1) / 2
+    return float((x * values).sum() / (x * x).sum())
+
+
+# ---------- Rules, all written for the bullish case ----------
+
+def _pole(s: Series, end: int, min_rest: int):
+    """A strong move up to a peak, then a rest of min_rest to 20 bars that keeps at least half of it."""
+    first = end - 20
+    if first < 5:
+        return None
+    peak = first + int(np.argmax(s.high[first:end + 1]))
+    if end - peak < min_rest:
+        return None
+    begin = max(0, peak - 20)
+    start = begin + int(np.argmin(s.low[begin:peak]))
+    height = s.high[peak] - s.low[start]
+    if peak - start < 2 or height < max(0.06, 4 * s.atr[start]):
+        return None
+    fail = s.high[peak] - height / 2
+    if s.low[peak + 1:end + 1].min() < fail:
+        return None
+    rest_volume = s.volume[peak + 1:end + 1].mean()
+    pole_volume = s.volume[start + 1:peak + 1].mean()
+    if rest_volume >= pole_volume:
+        return None
+    drop = s.high[peak] - s.low[peak + 1:end + 1].min()
+    quality = 0.4 * (1 - drop / (height / 2)) + 0.3 * min(height / 0.15, 1) + 0.3 * min(2 * (1 - rest_volume / pole_volume), 1)
+    return start, peak, height, fail, quality
+
+
+def _flag(s: Series, end: int) -> Optional[Setup]:
+    if (pole := _pole(s, end, min_rest=3)) is None:
+        return None
+    start, peak, height, fail, quality = pole
+    if _slope(s.close[peak + 1:end + 1]) > 0:
+        return None
+    breakout = s.high[peak + 1:end + 1].max()
+    return Setup(start, peak, breakout, fail, height, quality) if s.close[end] < breakout else None
+
+
+def _pennant(s: Series, end: int) -> Optional[Setup]:
+    if (pole := _pole(s, end, min_rest=5)) is None:
+        return None
+    start, peak, height, fail, quality = pole
+    highs, lows = s.high[peak + 1:end + 1], s.low[peak + 1:end + 1]
+    if _slope(highs) >= 0 or _slope(lows) <= 0:
+        return None
+    breakout = highs.max()
+    return Setup(start, peak, breakout, fail, height, quality) if s.close[end] < breakout else None
+
+
+def _channel_setup(fits: Callable[[float, float], bool]) -> Callable[[Series, int], Optional[Setup]]:
+    """A narrowing range whose edges move as `fits(top_change, bottom_change)` asks, as shares of its first width."""
+    def find(s: Series, end: int) -> Optional[Setup]:
+        for start, width, top, bottom, upper, lower, touches in s.channels(end):
+            if bottom - top >= 0.3 and fits(top, bottom):
+                quality = 0.6 * touches + 0.4 * min((bottom - top) / 0.7, 1)
+                return Setup(start, start, upper, lower, width, quality)
+        return None
+    return find
+
+
+def _double_bottom(s: Series, end: int) -> Optional[Setup]:
+    lows = s.pivots(s.lows, 5, end - 85, end)
+    if len(lows) < 2 or lows[0] < 0:
+        return None
+    second = lows[-1]
+    tolerance = max(0.03, s.atr[end])
+    for first in reversed(lows[:-1]):
+        if not 15 <= second - first <= 60:
+            continue
+        difference = abs(s.low[first] - s.low[second])
+        neckline = s.high[first:second + 1].max()
+        bottom = min(s.low[first], s.low[second])
+        depth = neckline - bottom
+        if difference > tolerance or depth < max(0.05, 3 * s.atr[end]):
+            continue
+        if s.low[first:end + 1].min() < bottom or not bottom < s.close[end] < neckline:
+            continue
+        if s.high[max(0, first - 40):first + 1].max() < neckline or s.close[second:end + 1].max() > neckline:
+            continue  # nothing to reverse, or it already broke out
+        return Setup(first, first, neckline, bottom, depth, 0.5 * (1 - difference / tolerance) + 0.5 * min(depth / 0.15, 1))
+    return None
+
+
+def _inverse_head_and_shoulders(s: Series, end: int) -> Optional[Setup]:
+    lows = s.pivots(s.lows, 5, max(0, end - 85), end)
+    if len(lows) < 3:
+        return None
+    left, head, right = lows[-3:]
+    shoulders = (s.low[left] + s.low[right]) / 2
+    prominence = shoulders - s.low[head]
+    difference = abs(s.low[left] - s.low[right])
+    if right - left < 15 or difference > 0.05 or prominence < max(0.03, s.atr[end]):
+        return None
+    neckline = (s.high[left:head + 1].max() + s.high[head:right + 1].max()) / 2
+    fail = s.low[right]
+    if not fail < s.close[end] < neckline or s.close[right:end + 1].max() > neckline or s.low[right:end + 1].min() < fail:
+        return None
+    if s.high[max(0, left - 40):left + 1].max() < neckline:
+        return None
+    return Setup(left, left, neckline, fail, neckline - s.low[head],
+                 0.5 * (1 - difference / 0.05) + 0.5 * min(prominence / 0.08, 1))
+
+
+def _cup_and_handle(s: Series, end: int) -> Optional[Setup]:
+    rims = s.pivots(s.highs, 5, max(0, end - 145), end)
+    for right in reversed(rims):
+        handle = end - right
+        if handle > 25:
+            return None
+        for left in rims:
+            length = right - left
+            if length < 30:
+                break
+            if length > 120 or abs(s.high[left] - s.high[right]) > 0.05:
+                continue
+            bottom_bar = left + int(np.argmin(s.low[left:right + 1]))
+            rim = max(s.high[left], s.high[right])
+            depth = rim - s.low[bottom_bar]
+            if not 0.10 <= depth <= 0.50 or not 0.25 <= (bottom_bar - left) / length <= 0.75:
+                continue
+            if s.high[left + 1:right].max() > rim:
+                continue
+            fail = s.high[right] - depth / 2
+            if s.low[right:end + 1].min() < fail or not fail < s.close[end] < s.high[right]:
+                continue
+            balance = 1 - abs(2 * (bottom_bar - left) / length - 1)
+            return Setup(left, right, s.high[right], fail, depth, 0.5 * balance + 0.5 * min(depth / 0.25, 1))
+    return None
+
+
+_ascending = _channel_setup(lambda top, bottom: abs(top) <= 0.15 and bottom >= 0.25)
+_symmetrical = _channel_setup(lambda top, bottom: top <= -0.15 and bottom >= 0.15)
+_falling = _channel_setup(lambda top, bottom: top <= -0.25 and bottom <= -0.1)
+
+# Pattern -> (rule, chart upside down) for each direction it can take
+RULES: dict[PatternType, list[tuple[Callable[[Series, int], Optional[Setup]], bool]]] = {
+    PatternType.BULL_FLAG: [(_flag, False)],
+    PatternType.BEAR_FLAG: [(_flag, True)],
+    PatternType.PENNANT: [(_pennant, False), (_pennant, True)],
+    PatternType.ASCENDING_TRIANGLE: [(_ascending, False)],
+    PatternType.DESCENDING_TRIANGLE: [(_ascending, True)],
+    PatternType.SYMMETRICAL_TRIANGLE: [(_symmetrical, False)],
+    PatternType.FALLING_WEDGE: [(_falling, False)],
+    PatternType.RISING_WEDGE: [(_falling, True)],
+    PatternType.DOUBLE_BOTTOM: [(_double_bottom, False)],
+    PatternType.DOUBLE_TOP: [(_double_bottom, True)],
+    PatternType.INVERSE_HEAD_AND_SHOULDERS: [(_inverse_head_and_shoulders, False)],
+    PatternType.HEAD_AND_SHOULDERS: [(_inverse_head_and_shoulders, True)],
+    PatternType.CUP_AND_HANDLE: [(_cup_and_handle, False)],
+}
+
+
+@dataclass(frozen=True)
+class Event:
+    """What is known about a pattern at the close of `bar`."""
+    bar: int
+    pattern: PatternType
+    status: PatternStatus
+    direction: SignalDirection
+    setup: Setup
+    is_new: bool         # the status started on this bar
+
+
+def track(s: Series, pattern: PatternType, rule, first: int, last: int) -> Iterator[Event]:
+    """The pattern's status on each day it has one, from `first` to `last`."""
+    neutral = pattern == PatternType.SYMMETRICAL_TRIANGLE
+    trend = SignalDirection.BEARISH if s.sign < 0 else SignalDirection.BULLISH
+    active: Optional[Setup] = None
+    last_fit = resolved = -1
+    for bar in range(first, last + 1):
+        if active is not None:
+            outcome = None
+            if s.close[bar] > active.breakout:
+                outcome = PatternStatus.CONFIRMED, trend
+            elif s.close[bar] < active.fail:
+                # A symmetrical triangle can break either way
+                outcome = (PatternStatus.CONFIRMED, SignalDirection.BEARISH) if neutral else (PatternStatus.FAILED, trend)
+            if outcome:
+                yield Event(bar, pattern, *outcome, active, True)
+                active, resolved = None, bar
+                continue
+        found = rule(s, bar)
+        is_new = active is None
+        if found is not None and found.base > resolved:
+            active, last_fit = found, bar
+        elif active is not None and bar - last_fit > EXPIRE_BARS:
+            active = None
+        if active is not None:
+            yield Event(bar, pattern, PatternStatus.FORMING, SignalDirection.NEUTRAL if neutral else trend, active, is_new)
+
 
 class PatternDetector:
-    """Detects chart patterns in OHLCV price data."""
+    """Finds the chart patterns that matter on the last bar of OHLCV price data."""
 
-    def __init__(self, df: pd.DataFrame, lookback_days: int = 120):
+    def __init__(self, df: pd.DataFrame, lookback_days: int = LOOKBACK_BARS):
         """
         Args:
-            df: DataFrame with columns: date, open, high, low, close, volume
+            df: DataFrame with columns: date, open, high, low, close, volume, oldest first
             lookback_days: Number of bars to analyze
         """
-        self.df = df.copy()
-        self.df.columns = [c.lower() for c in self.df.columns]
-
-        if "date" in self.df.columns:
-            self.df["date"] = pd.to_datetime(self.df["date"])
-            self.df = self.df.set_index("date")
-
-        # Trim to lookback period
-        self.df = self.df.tail(lookback_days)
-        self.close = self.df["close"].values.astype(float)
-        self.high = self.df["high"].values.astype(float)
-        self.low = self.df["low"].values.astype(float)
-        self.volume = self.df["volume"].values.astype(float)
-        self.dates = self.df.index.tolist()
-        self.n = len(self.close)
-
-        # Compute ATR for relative tolerances
-        try:
-            atr_series = self.df.ta.atr(length=14)
-            if atr_series is not None:
-                self.atr = atr_series.bfill().values
-                self.current_atr = float(self.atr[-1]) if len(self.atr) > 0 else 0.0
-            else:
-                self.atr = np.zeros(self.n)
-                self.current_atr = 0.0
-        except Exception as e:
-            logger.warning(f"ATR calculation failed: {e}")
-            self.atr = np.zeros(self.n)
-            self.current_atr = 0.0
-
-        # Identify pivots
-        self._find_pivots()
-
-    def _find_pivots(self, order: int = 5):
-        """Find local highs and lows using argrelextrema."""
-        if self.n < order * 2 + 1:
-            self.pivot_high_idx = np.array([], dtype=int)
-            self.pivot_low_idx = np.array([], dtype=int)
-            return
-
-        self.pivot_high_idx = argrelextrema(self.high, np.greater_equal, order=order)[0]
-        self.pivot_low_idx = argrelextrema(self.low, np.less_equal, order=order)[0]
-
-        self.pivot_highs = self.high[self.pivot_high_idx]
-        self.pivot_lows = self.low[self.pivot_low_idx]
-
-    def _to_date(self, idx: int) -> date:
-        """Convert array index to date."""
-        dt = self.dates[idx]
-        if hasattr(dt, "date"):
-            return dt.date()
-        return dt
+        df = df.rename(columns=str.lower)
+        if "date" in df.columns:
+            df = df.set_index("date")
+        df = df.dropna(subset=["high", "low", "close"]).tail(lookback_days)
+        self.dates = [d.date() for d in pd.to_datetime(df.index)]
+        bars = [df[c].to_numpy(dtype=float) for c in ("high", "low", "close", "volume")]
+        self._series = {flipped: Series(*bars, flipped=flipped) for flipped in (False, True)}
 
     def detect_patterns(self, patterns: list[PatternType]) -> list[DetectedPattern]:
-        """Run detection for requested patterns."""
-        results: list[DetectedPattern] = []
-
-        detector_map = {
-            PatternType.DOUBLE_TOP: self._detect_double_top,
-            PatternType.DOUBLE_BOTTOM: self._detect_double_bottom,
-            PatternType.HEAD_AND_SHOULDERS: self._detect_head_and_shoulders,
-            PatternType.INVERSE_HEAD_AND_SHOULDERS: self._detect_inverse_head_and_shoulders,
-            PatternType.BULL_FLAG: self._detect_bull_flag,
-            PatternType.BEAR_FLAG: self._detect_bear_flag,
-            PatternType.ASCENDING_TRIANGLE: self._detect_ascending_triangle,
-            PatternType.DESCENDING_TRIANGLE: self._detect_descending_triangle,
-            PatternType.SYMMETRICAL_TRIANGLE: self._detect_symmetrical_triangle,
-            PatternType.RISING_WEDGE: self._detect_rising_wedge,
-            PatternType.FALLING_WEDGE: self._detect_falling_wedge,
-            PatternType.PENNANT: self._detect_pennant,
-            PatternType.CUP_AND_HANDLE: self._detect_cup_and_handle,
-        }
-
+        """At most one result per pattern: forming now, or broken out or failed in the last few bars."""
+        results = []
         for pattern in patterns:
-            fn = detector_map.get(pattern)
-            if fn:
-                try:
-                    detected = fn()
-                    if detected:
-                        results.extend(detected if isinstance(detected, list) else [detected])
-                except Exception as e:
-                    logger.error(f"Error detecting {pattern}: {e}")
-
-        return results
-
-    # ---------- Double Top ----------
-    def _detect_double_top(self) -> list[DetectedPattern]:
-        """Two peaks at similar levels with a trough between them."""
-        results = []
-        if len(self.pivot_high_idx) < 2:
-            return results
-
-        # ATR-based tolerance: allow peaks within 1.5 ATRs of each other
-        atr_tolerance = 1.5 * self.current_atr if self.current_atr > 0 else 0.03 * self.close[-1]
-
-        for i in range(len(self.pivot_high_idx) - 1):
-            for j in range(i + 1, len(self.pivot_high_idx)):
-                idx1, idx2 = self.pivot_high_idx[i], self.pivot_high_idx[j]
-                peak1, peak2 = self.high[idx1], self.high[idx2]
-
-                if abs(peak1 - peak2) > atr_tolerance:
-                    continue
-
-                if idx2 - idx1 < 10:
-                    continue
-
-                trough_region = self.low[idx1:idx2 + 1]
-                trough_idx_local = np.argmin(trough_region)
-                trough_idx = idx1 + trough_idx_local
-                neckline = self.low[trough_idx]
-
-                avg_peak = (peak1 + peak2) / 2
-                min_depth = self.current_atr if self.current_atr > 0 else 0.02 * avg_peak
-                if (avg_peak - neckline) < min_depth:
-                    continue
-
-                remaining = self.close[idx2:]
-                status = PatternStatus.FORMING
-                if len(remaining) > 0 and np.any(remaining < neckline):
-                    status = PatternStatus.CONFIRMED
-
-                symmetry = 1 - min(abs(peak1 - peak2) / atr_tolerance, 1.0)
-                depth = min((avg_peak - neckline) / (3 * min_depth), 1.0)
-                confidence = min(symmetry * 50 + depth * 50, 100)
-
-                target = neckline - (avg_peak - neckline)
-
-                results.append(DetectedPattern(
-                    pattern_type=PatternType.DOUBLE_TOP,
-                    direction=SignalDirection.BEARISH,
-                    confidence=round(confidence, 1),
-                    start_date=self._to_date(idx1),
-                    end_date=self._to_date(min(idx2 + 5, self.n - 1)),
-                    key_levels={"resistance": round(avg_peak, 2), "neckline": round(neckline, 2), "target": round(target, 2)},
-                    status=status,
-                ))
-
-        return results[:3]
-
-    # ---------- Double Bottom ----------
-    def _detect_double_bottom(self) -> list[DetectedPattern]:
-        """Two troughs at similar levels with a peak between them."""
-        results = []
-        if len(self.pivot_low_idx) < 2:
-            return results
-
-        atr_tolerance = 1.5 * self.current_atr if self.current_atr > 0 else 0.03 * self.close[-1]
-
-        for i in range(len(self.pivot_low_idx) - 1):
-            for j in range(i + 1, len(self.pivot_low_idx)):
-                idx1, idx2 = self.pivot_low_idx[i], self.pivot_low_idx[j]
-                trough1, trough2 = self.low[idx1], self.low[idx2]
-
-                if abs(trough1 - trough2) > atr_tolerance:
-                    continue
-
-                if idx2 - idx1 < 10:
-                    continue
-
-                peak_region = self.high[idx1:idx2 + 1]
-                peak_idx_local = np.argmax(peak_region)
-                peak_idx = idx1 + peak_idx_local
-                neckline = self.high[peak_idx]
-
-                avg_trough = (trough1 + trough2) / 2
-                min_depth = self.current_atr if self.current_atr > 0 else 0.02 * neckline
-                if (neckline - avg_trough) < min_depth:
-                    continue
-
-                remaining = self.close[idx2:]
-                status = PatternStatus.FORMING
-                if len(remaining) > 0 and np.any(remaining > neckline):
-                    status = PatternStatus.CONFIRMED
-
-                symmetry = 1 - min(abs(trough1 - trough2) / atr_tolerance, 1.0)
-                depth = min((neckline - avg_trough) / (3 * min_depth), 1.0)
-                confidence = min(symmetry * 50 + depth * 50, 100)
-
-                target = neckline + (neckline - avg_trough)
-
-                results.append(DetectedPattern(
-                    pattern_type=PatternType.DOUBLE_BOTTOM,
-                    direction=SignalDirection.BULLISH,
-                    confidence=round(confidence, 1),
-                    start_date=self._to_date(idx1),
-                    end_date=self._to_date(min(idx2 + 5, self.n - 1)),
-                    key_levels={"support": round(avg_trough, 2), "neckline": round(neckline, 2), "target": round(target, 2)},
-                    status=status,
-                ))
-
-        return results[:3]
-
-    # ---------- Head & Shoulders ----------
-    def _detect_head_and_shoulders(self) -> list[DetectedPattern]:
-        """Three peaks: middle highest, shoulders at similar heights."""
-        results = []
-        if len(self.pivot_high_idx) < 3:
-            return results
-
-        for i in range(len(self.pivot_high_idx) - 2):
-            idx_ls, idx_h, idx_rs = self.pivot_high_idx[i], self.pivot_high_idx[i + 1], self.pivot_high_idx[i + 2]
-            ls, h, rs = self.high[idx_ls], self.high[idx_h], self.high[idx_rs]
-
-            # Head must be the highest
-            if h <= ls or h <= rs:
-                continue
-
-            # Shoulders should be at similar levels (within 5%)
-            if abs(ls - rs) / max(ls, rs) > 0.05:
-                continue
-
-            # Head should be meaningfully higher than shoulders (at least 2%)
-            avg_shoulder = (ls + rs) / 2
-            if (h - avg_shoulder) / h < 0.02:
-                continue
-
-            # Neckline: connect the lows between left shoulder-head and head-right shoulder
-            trough1_region = self.low[idx_ls:idx_h + 1]
-            trough2_region = self.low[idx_h:idx_rs + 1]
-            neckline_left = self.low[idx_ls + np.argmin(trough1_region)]
-            neckline_right = self.low[idx_h + np.argmin(trough2_region)]
-            neckline = (neckline_left + neckline_right) / 2
-
-            remaining = self.close[idx_rs:]
-            status = PatternStatus.FORMING
-            if len(remaining) > 0 and np.any(remaining < neckline):
-                status = PatternStatus.CONFIRMED
-
-            shoulder_symmetry = 1 - abs(ls - rs) / max(ls, rs) / 0.05
-            head_prominence = min((h - avg_shoulder) / h / 0.05, 1.0)
-            confidence = min(shoulder_symmetry * 40 + head_prominence * 40 + 20, 100)
-
-            target = neckline - (h - neckline)
-
-            results.append(DetectedPattern(
-                pattern_type=PatternType.HEAD_AND_SHOULDERS,
-                direction=SignalDirection.BEARISH,
-                confidence=round(confidence, 1),
-                start_date=self._to_date(idx_ls),
-                end_date=self._to_date(min(idx_rs + 5, self.n - 1)),
-                key_levels={
-                    "left_shoulder": round(ls, 2), "head": round(h, 2), "right_shoulder": round(rs, 2),
-                    "neckline": round(neckline, 2), "target": round(target, 2),
-                },
-                status=status,
-            ))
-
-        return results[:2]
-
-    # ---------- Inverse Head & Shoulders ----------
-    def _detect_inverse_head_and_shoulders(self) -> list[DetectedPattern]:
-        """Three troughs: middle lowest, shoulders at similar depths."""
-        results = []
-        if len(self.pivot_low_idx) < 3:
-            return results
-
-        for i in range(len(self.pivot_low_idx) - 2):
-            idx_ls, idx_h, idx_rs = self.pivot_low_idx[i], self.pivot_low_idx[i + 1], self.pivot_low_idx[i + 2]
-            ls, h, rs = self.low[idx_ls], self.low[idx_h], self.low[idx_rs]
-
-            # Head must be the lowest
-            if h >= ls or h >= rs:
-                continue
-
-            if abs(ls - rs) / max(ls, rs) > 0.05:
-                continue
-
-            avg_shoulder = (ls + rs) / 2
-            if (avg_shoulder - h) / avg_shoulder < 0.02:
-                continue
-
-            # Neckline from peaks between shoulders
-            peak1_region = self.high[idx_ls:idx_h + 1]
-            peak2_region = self.high[idx_h:idx_rs + 1]
-            neckline_left = self.high[idx_ls + np.argmax(peak1_region)]
-            neckline_right = self.high[idx_h + np.argmax(peak2_region)]
-            neckline = (neckline_left + neckline_right) / 2
-
-            remaining = self.close[idx_rs:]
-            status = PatternStatus.FORMING
-            if len(remaining) > 0 and np.any(remaining > neckline):
-                status = PatternStatus.CONFIRMED
-
-            shoulder_symmetry = 1 - abs(ls - rs) / max(ls, rs) / 0.05
-            head_prominence = min((avg_shoulder - h) / avg_shoulder / 0.05, 1.0)
-            confidence = min(shoulder_symmetry * 40 + head_prominence * 40 + 20, 100)
-
-            target = neckline + (neckline - h)
-
-            results.append(DetectedPattern(
-                pattern_type=PatternType.INVERSE_HEAD_AND_SHOULDERS,
-                direction=SignalDirection.BULLISH,
-                confidence=round(confidence, 1),
-                start_date=self._to_date(idx_ls),
-                end_date=self._to_date(min(idx_rs + 5, self.n - 1)),
-                key_levels={
-                    "left_shoulder": round(ls, 2), "head": round(h, 2), "right_shoulder": round(rs, 2),
-                    "neckline": round(neckline, 2), "target": round(target, 2),
-                },
-                status=status,
-            ))
-
-        return results[:2]
-
-    # ---------- Flag Patterns ----------
-    def _detect_flag(self, bullish: bool) -> list[DetectedPattern]:
-        """Detect bull or bear flag: strong move (pole) + consolidation channel."""
-        results = []
-        min_pole_bars = 5
-        min_flag_bars = 5
-        max_flag_bars = 25
-        min_pole_move_pct = 0.05  # 5% minimum pole move
-
-        for pole_start in range(0, self.n - min_pole_bars - min_flag_bars, 3):
-            for pole_end in range(pole_start + min_pole_bars, min(pole_start + 30, self.n - min_flag_bars)):
-                pole_move = (self.close[pole_end] - self.close[pole_start]) / self.close[pole_start]
-
-                # Check direction matches pattern type
-                if bullish and pole_move < min_pole_move_pct:
-                    continue
-                if not bullish and pole_move > -min_pole_move_pct:
-                    continue
-
-                # Flag region: consolidation after pole
-                flag_end = min(pole_end + max_flag_bars, self.n - 1)
-                flag_region = self.close[pole_end:flag_end + 1]
-                if len(flag_region) < min_flag_bars:
-                    continue
-
-                # Flag should consolidate: range < 50% of pole height
-                flag_range = np.max(self.high[pole_end:flag_end + 1]) - np.min(self.low[pole_end:flag_end + 1])
-                pole_height = abs(self.close[pole_end] - self.close[pole_start])
-                if pole_height == 0:
-                    continue
-
-                if flag_range / pole_height > 0.50:
-                    continue
-
-                # Flag should slope against the pole (slight counter-trend)
-                flag_slope = np.polyfit(range(len(flag_region)), flag_region, 1)[0]
-                if bullish and flag_slope > 0:
-                    continue  # Should slope down or flat for bull flag
-                if not bullish and flag_slope < 0:
-                    continue  # Should slope up or flat for bear flag
-
-                # Volume should decrease during flag
-                pole_vol_avg = np.mean(self.volume[pole_start:pole_end + 1])
-                flag_vol_avg = np.mean(self.volume[pole_end:flag_end + 1])
-                vol_decrease = flag_vol_avg < pole_vol_avg
-
-                # Confidence
-                consolidation_tightness = 1 - min(flag_range / pole_height / 0.50, 1.0)
-                pole_strength = min(abs(pole_move) / min_pole_move_pct / 2, 1.0)
-                vol_score = 0.8 if vol_decrease else 0.4
-                confidence = min(consolidation_tightness * 30 + pole_strength * 40 + vol_score * 30, 100)
-
-                if confidence < 40:
-                    continue
-
-                pattern_type = PatternType.BULL_FLAG if bullish else PatternType.BEAR_FLAG
-                direction = SignalDirection.BULLISH if bullish else SignalDirection.BEARISH
-                target = self.close[flag_end] + pole_height if bullish else self.close[flag_end] - pole_height
-
-                results.append(DetectedPattern(
-                    pattern_type=pattern_type,
-                    direction=direction,
-                    confidence=round(confidence, 1),
-                    start_date=self._to_date(pole_start),
-                    end_date=self._to_date(flag_end),
-                    key_levels={
-                        "pole_start": round(self.close[pole_start], 2),
-                        "pole_end": round(self.close[pole_end], 2),
-                        "flag_high": round(float(np.max(self.high[pole_end:flag_end + 1])), 2),
-                        "flag_low": round(float(np.min(self.low[pole_end:flag_end + 1])), 2),
-                        "target": round(target, 2),
-                    },
-                    status=PatternStatus.FORMING,
-                ))
-
-                break  # Found flag for this pole_start
-
-        # Sort by confidence and return top results
-        results.sort(key=lambda x: x.confidence, reverse=True)
-        return results[:3]
-
-    def _detect_bull_flag(self) -> list[DetectedPattern]:
-        return self._detect_flag(bullish=True)
-
-    def _detect_bear_flag(self) -> list[DetectedPattern]:
-        return self._detect_flag(bullish=False)
-
-    # ---------- Triangle Patterns ----------
-    def _fit_trendline(self, indices: np.ndarray, prices: np.ndarray) -> tuple[float, float]:
-        """Fit a linear trendline. Returns (slope, intercept)."""
-        if len(indices) < 2:
-            return (0.0, prices[0] if len(prices) > 0 else 0.0)
-        coeffs = np.polyfit(indices, prices, 1)
-        return (coeffs[0], coeffs[1])
-
-    def _detect_ascending_triangle(self) -> list[DetectedPattern]:
-        """Flat resistance + rising support (higher lows)."""
-        results = []
-        if len(self.pivot_high_idx) < 2 or len(self.pivot_low_idx) < 2:
-            return results
-
-        # Check if resistance is relatively flat
-        res_slope, res_intercept = self._fit_trendline(self.pivot_high_idx, self.pivot_highs)
-        sup_slope, sup_intercept = self._fit_trendline(self.pivot_low_idx, self.pivot_lows)
-
-        # Ascending triangle: flat top (small slope), rising bottom (positive slope)
-        price_range = np.max(self.high) - np.min(self.low)
-        if price_range == 0:
-            return results
-
-        res_slope_norm = res_slope / price_range * self.n
-        sup_slope_norm = sup_slope / price_range * self.n
-
-        if abs(res_slope_norm) < 0.15 and sup_slope_norm > 0.05:
-            resistance = float(np.mean(self.pivot_highs[-3:]) if len(self.pivot_highs) >= 3 else np.mean(self.pivot_highs))
-            support_current = float(self.pivot_lows[-1]) if len(self.pivot_lows) > 0 else float(np.min(self.low))
-
-            # Converging lines
-            confidence_flatness = max(0, 1 - abs(res_slope_norm) / 0.15) * 30
-            confidence_rising = min(sup_slope_norm / 0.15, 1.0) * 30
-            touches_res = min(len(self.pivot_high_idx), 4) / 4 * 20
-            touches_sup = min(len(self.pivot_low_idx), 4) / 4 * 20
-            confidence = min(confidence_flatness + confidence_rising + touches_res + touches_sup, 100)
-
-            if confidence >= 40:
-                target = resistance + (resistance - support_current)
-                results.append(DetectedPattern(
-                    pattern_type=PatternType.ASCENDING_TRIANGLE,
-                    direction=SignalDirection.BULLISH,
-                    confidence=round(confidence, 1),
-                    start_date=self._to_date(min(self.pivot_high_idx[0], self.pivot_low_idx[0])),
-                    end_date=self._to_date(self.n - 1),
-                    key_levels={"resistance": round(resistance, 2), "support": round(support_current, 2), "target": round(target, 2)},
-                    status=PatternStatus.FORMING,
-                ))
-
-        return results
-
-    def _detect_descending_triangle(self) -> list[DetectedPattern]:
-        """Flat support + falling resistance (lower highs)."""
-        results = []
-        if len(self.pivot_high_idx) < 2 or len(self.pivot_low_idx) < 2:
-            return results
-
-        res_slope, _ = self._fit_trendline(self.pivot_high_idx, self.pivot_highs)
-        sup_slope, _ = self._fit_trendline(self.pivot_low_idx, self.pivot_lows)
-
-        price_range = np.max(self.high) - np.min(self.low)
-        if price_range == 0:
-            return results
-
-        res_slope_norm = res_slope / price_range * self.n
-        sup_slope_norm = sup_slope / price_range * self.n
-
-        if res_slope_norm < -0.05 and abs(sup_slope_norm) < 0.15:
-            support = float(np.mean(self.pivot_lows[-3:]) if len(self.pivot_lows) >= 3 else np.mean(self.pivot_lows))
-            resistance_current = float(self.pivot_highs[-1]) if len(self.pivot_highs) > 0 else float(np.max(self.high))
-
-            confidence_flatness = max(0, 1 - abs(sup_slope_norm) / 0.15) * 30
-            confidence_falling = min(abs(res_slope_norm) / 0.15, 1.0) * 30
-            touches = min(len(self.pivot_high_idx) + len(self.pivot_low_idx), 8) / 8 * 40
-            confidence = min(confidence_flatness + confidence_falling + touches, 100)
-
-            if confidence >= 40:
-                target = support - (resistance_current - support)
-                results.append(DetectedPattern(
-                    pattern_type=PatternType.DESCENDING_TRIANGLE,
-                    direction=SignalDirection.BEARISH,
-                    confidence=round(confidence, 1),
-                    start_date=self._to_date(min(self.pivot_high_idx[0], self.pivot_low_idx[0])),
-                    end_date=self._to_date(self.n - 1),
-                    key_levels={"support": round(support, 2), "resistance": round(resistance_current, 2), "target": round(target, 2)},
-                    status=PatternStatus.FORMING,
-                ))
-
-        return results
-
-    def _detect_symmetrical_triangle(self) -> list[DetectedPattern]:
-        """Converging trendlines: falling highs + rising lows."""
-        results = []
-        if len(self.pivot_high_idx) < 2 or len(self.pivot_low_idx) < 2:
-            return results
-
-        res_slope, _ = self._fit_trendline(self.pivot_high_idx, self.pivot_highs)
-        sup_slope, _ = self._fit_trendline(self.pivot_low_idx, self.pivot_lows)
-
-        price_range = np.max(self.high) - np.min(self.low)
-        if price_range == 0:
-            return results
-
-        res_slope_norm = res_slope / price_range * self.n
-        sup_slope_norm = sup_slope / price_range * self.n
-
-        # Symmetrical: resistance falling, support rising, converging
-        if res_slope_norm < -0.05 and sup_slope_norm > 0.05:
-            resistance_current = float(self.pivot_highs[-1])
-            support_current = float(self.pivot_lows[-1])
-
-            converging = min(abs(res_slope_norm) + abs(sup_slope_norm), 1.0) * 40
-            touches = min(len(self.pivot_high_idx) + len(self.pivot_low_idx), 8) / 8 * 40
-            symmetry = max(0, 1 - abs(abs(res_slope_norm) - abs(sup_slope_norm)) / 0.2) * 20
-            confidence = min(converging + touches + symmetry, 100)
-
-            if confidence >= 40:
-                results.append(DetectedPattern(
-                    pattern_type=PatternType.SYMMETRICAL_TRIANGLE,
-                    direction=SignalDirection.NEUTRAL,
-                    confidence=round(confidence, 1),
-                    start_date=self._to_date(min(self.pivot_high_idx[0], self.pivot_low_idx[0])),
-                    end_date=self._to_date(self.n - 1),
-                    key_levels={"resistance": round(resistance_current, 2), "support": round(support_current, 2)},
-                    status=PatternStatus.FORMING,
-                ))
-
-        return results
-
-    # ---------- Wedge Patterns ----------
-    def _detect_rising_wedge(self) -> list[DetectedPattern]:
-        """Both trendlines rising but converging (bearish)."""
-        results = []
-        if len(self.pivot_high_idx) < 2 or len(self.pivot_low_idx) < 2:
-            return results
-
-        res_slope, _ = self._fit_trendline(self.pivot_high_idx, self.pivot_highs)
-        sup_slope, _ = self._fit_trendline(self.pivot_low_idx, self.pivot_lows)
-
-        price_range = np.max(self.high) - np.min(self.low)
-        if price_range == 0:
-            return results
-
-        res_slope_norm = res_slope / price_range * self.n
-        sup_slope_norm = sup_slope / price_range * self.n
-
-        # Both rising, support rising faster (converging)
-        if res_slope_norm > 0.03 and sup_slope_norm > 0.03 and sup_slope_norm > res_slope_norm:
-            resistance_current = float(self.pivot_highs[-1])
-            support_current = float(self.pivot_lows[-1])
-
-            both_rising = min((res_slope_norm + sup_slope_norm) / 0.2, 1.0) * 40
-            converging = min((sup_slope_norm - res_slope_norm) / 0.1, 1.0) * 30
-            touches = min(len(self.pivot_high_idx) + len(self.pivot_low_idx), 6) / 6 * 30
-            confidence = min(both_rising + converging + touches, 100)
-
-            if confidence >= 40:
-                results.append(DetectedPattern(
-                    pattern_type=PatternType.RISING_WEDGE,
-                    direction=SignalDirection.BEARISH,
-                    confidence=round(confidence, 1),
-                    start_date=self._to_date(min(self.pivot_high_idx[0], self.pivot_low_idx[0])),
-                    end_date=self._to_date(self.n - 1),
-                    key_levels={"resistance": round(resistance_current, 2), "support": round(support_current, 2)},
-                    status=PatternStatus.FORMING,
-                ))
-
-        return results
-
-    def _detect_falling_wedge(self) -> list[DetectedPattern]:
-        """Both trendlines falling but converging (bullish)."""
-        results = []
-        if len(self.pivot_high_idx) < 2 or len(self.pivot_low_idx) < 2:
-            return results
-
-        res_slope, _ = self._fit_trendline(self.pivot_high_idx, self.pivot_highs)
-        sup_slope, _ = self._fit_trendline(self.pivot_low_idx, self.pivot_lows)
-
-        price_range = np.max(self.high) - np.min(self.low)
-        if price_range == 0:
-            return results
-
-        res_slope_norm = res_slope / price_range * self.n
-        sup_slope_norm = sup_slope / price_range * self.n
-
-        # Both falling, resistance falling faster (converging)
-        if res_slope_norm < -0.03 and sup_slope_norm < -0.03 and res_slope_norm < sup_slope_norm:
-            resistance_current = float(self.pivot_highs[-1])
-            support_current = float(self.pivot_lows[-1])
-
-            both_falling = min((abs(res_slope_norm) + abs(sup_slope_norm)) / 0.2, 1.0) * 40
-            converging = min((abs(res_slope_norm) - abs(sup_slope_norm)) / 0.1, 1.0) * 30
-            touches = min(len(self.pivot_high_idx) + len(self.pivot_low_idx), 6) / 6 * 30
-            confidence = min(both_falling + converging + touches, 100)
-
-            if confidence >= 40:
-                results.append(DetectedPattern(
-                    pattern_type=PatternType.FALLING_WEDGE,
-                    direction=SignalDirection.BULLISH,
-                    confidence=round(confidence, 1),
-                    start_date=self._to_date(min(self.pivot_high_idx[0], self.pivot_low_idx[0])),
-                    end_date=self._to_date(self.n - 1),
-                    key_levels={"resistance": round(resistance_current, 2), "support": round(support_current, 2)},
-                    status=PatternStatus.FORMING,
-                ))
-
-        return results
-
-    # ---------- Pennant ----------
-    def _detect_pennant(self) -> list[DetectedPattern]:
-        """Small symmetrical triangle after a strong move (pole)."""
-        results = []
-        min_pole_bars = 5
-        min_pennant_bars = 5
-
-        for pole_start in range(0, self.n - min_pole_bars - min_pennant_bars, 5):
-            for pole_end in range(pole_start + min_pole_bars, min(pole_start + 20, self.n - min_pennant_bars)):
-                pole_move_pct = (self.close[pole_end] - self.close[pole_start]) / self.close[pole_start]
-                if abs(pole_move_pct) < 0.05:
-                    continue
-
-                bullish = pole_move_pct > 0
-
-                # Pennant region
-                pennant_end = min(pole_end + 20, self.n - 1)
-                pennant_highs = self.high[pole_end:pennant_end + 1]
-                pennant_lows = self.low[pole_end:pennant_end + 1]
-
-                if len(pennant_highs) < min_pennant_bars:
-                    continue
-
-                # Check for convergence: highs decreasing, lows increasing
-                high_slope = np.polyfit(range(len(pennant_highs)), pennant_highs, 1)[0]
-                low_slope = np.polyfit(range(len(pennant_lows)), pennant_lows, 1)[0]
-
-                if high_slope >= 0 or low_slope <= 0:
-                    continue
-
-                # Pennant range should be tight relative to pole
-                pennant_range = np.max(pennant_highs) - np.min(pennant_lows)
-                pole_height = abs(self.close[pole_end] - self.close[pole_start])
-                if pennant_range / pole_height > 0.40:
-                    continue
-
-                tightness = 1 - pennant_range / pole_height / 0.40
-                pole_strength = min(abs(pole_move_pct) / 0.10, 1.0)
-                confidence = min(tightness * 40 + pole_strength * 40 + 20, 100)
-
-                if confidence < 40:
-                    continue
-
-                direction = SignalDirection.BULLISH if bullish else SignalDirection.BEARISH
-                target = self.close[pennant_end] + pole_height if bullish else self.close[pennant_end] - pole_height
-
-                results.append(DetectedPattern(
-                    pattern_type=PatternType.PENNANT,
-                    direction=direction,
-                    confidence=round(confidence, 1),
-                    start_date=self._to_date(pole_start),
-                    end_date=self._to_date(pennant_end),
-                    key_levels={
-                        "pole_start": round(self.close[pole_start], 2),
-                        "pole_end": round(self.close[pole_end], 2),
-                        "target": round(target, 2),
-                    },
-                    status=PatternStatus.FORMING,
-                ))
-                break
-
-        results.sort(key=lambda x: x.confidence, reverse=True)
-        return results[:3]
-
-    # ---------- Cup and Handle ----------
-    def _detect_cup_and_handle(self) -> list[DetectedPattern]:
-        """U-shaped base (cup) followed by small consolidation (handle), then breakout."""
-        results = []
-        if self.n < 30:
-            return results
-
-        # Look for U-shaped pattern: high -> low -> high recovery
-        for cup_start in range(0, self.n - 30, 5):
-            cup_start_price = self.high[cup_start]
-
-            # Find the bottom of the cup (lowest point)
-            search_end = min(cup_start + 60, self.n - 10)
-            cup_region = self.low[cup_start:search_end]
-            cup_bottom_local = np.argmin(cup_region)
-            cup_bottom_idx = cup_start + cup_bottom_local
-
-            if cup_bottom_local < 5 or cup_bottom_local > len(cup_region) - 5:
-                continue
-
-            cup_bottom_price = self.low[cup_bottom_idx]
-            cup_depth_pct = (cup_start_price - cup_bottom_price) / cup_start_price
-
-            if cup_depth_pct < 0.05 or cup_depth_pct > 0.50:
-                continue
-
-            # Find right side of cup: price recovering to near cup_start level
-            right_side_end = min(cup_bottom_idx + (cup_bottom_local * 2), self.n - 1)
-            if right_side_end <= cup_bottom_idx + 5:
-                continue
-
-            right_side_prices = self.high[cup_bottom_idx:right_side_end + 1]
-            rim_recovery = np.max(right_side_prices)
-
-            # Cup rim should recover to within 5% of start level
-            if (cup_start_price - rim_recovery) / cup_start_price > 0.05:
-                continue
-
-            rim_idx = cup_bottom_idx + np.argmax(right_side_prices)
-
-            # Handle: small consolidation after rim (optional)
-            handle_end = min(rim_idx + 15, self.n - 1)
-            handle_region = self.close[rim_idx:handle_end + 1]
-
-            if len(handle_region) < 3:
-                continue
-
-            handle_drop = (rim_recovery - np.min(self.low[rim_idx:handle_end + 1])) / rim_recovery
-            if handle_drop > 0.15:
-                continue
-
-            # U-shape quality: check symmetry
-            left_length = cup_bottom_local
-            right_length = rim_idx - cup_bottom_idx
-            symmetry = 1 - abs(left_length - right_length) / max(left_length, right_length)
-
-            depth_score = min(cup_depth_pct / 0.15, 1.0)
-            confidence = min(symmetry * 35 + depth_score * 35 + 30, 100)
-
-            if confidence < 40:
-                continue
-
-            target = rim_recovery + (rim_recovery - cup_bottom_price)
-
-            results.append(DetectedPattern(
-                pattern_type=PatternType.CUP_AND_HANDLE,
-                direction=SignalDirection.BULLISH,
-                confidence=round(confidence, 1),
-                start_date=self._to_date(cup_start),
-                end_date=self._to_date(handle_end),
-                key_levels={
-                    "rim": round(rim_recovery, 2),
-                    "cup_bottom": round(cup_bottom_price, 2),
-                    "target": round(target, 2),
-                },
-                status=PatternStatus.FORMING,
-            ))
-            break
-
-        return results[:2]
+            try:
+                events = [e for rule, flipped in RULES.get(pattern, []) if (e := self._latest(pattern, rule, flipped))]
+                if events:
+                    results.append(max(events, key=lambda e: (e[0].bar, e[0].setup.quality)))
+            except Exception as e:
+                logger.error(f"Error detecting {pattern}: {e}")
+        return [self._describe(*event) for event in results]
+
+    def _latest(self, pattern: PatternType, rule, flipped: bool) -> Optional[tuple[Event, Series]]:
+        s = self._series[flipped]
+        latest = None
+        for event in track(s, pattern, rule, max(0, s.n - 1 - WARM_UP_BARS), s.n - 1):
+            latest = event
+        if latest is None:
+            return None
+        age = s.n - 1 - latest.bar
+        # A setup that was dropped is not worth reporting; a breakout or failure is, for a while
+        return (latest, s) if age <= (0 if latest.status == PatternStatus.FORMING else REPORT_BARS) else None
+
+    def _describe(self, event: Event, s: Series) -> DetectedPattern:
+        setup = event.setup
+        # A symmetrical triangle that broke down was entered at its lower edge
+        broke_down = event.direction == SignalDirection.BEARISH and s.sign > 0
+        entry, fail, move = (setup.fail, setup.breakout, -setup.height) if broke_down else (setup.breakout, setup.fail, setup.height)
+        return DetectedPattern(
+            pattern_type=event.pattern,
+            direction=event.direction,
+            confidence=round(40 + 60 * float(np.clip(setup.quality, 0, 1)), 1),
+            start_date=self.dates[setup.start],
+            end_date=self.dates[event.bar],
+            key_levels={
+                "breakout": round(s.price(entry), 2),
+                "fail": round(s.price(fail), 2),
+                "target": round(s.price(entry + move), 2),
+            },
+            status=event.status,
+        )

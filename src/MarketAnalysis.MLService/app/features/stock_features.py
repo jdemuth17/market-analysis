@@ -156,6 +156,7 @@ def _pattern_features(dates: pd.Series, signals: list) -> pd.DataFrame:
 
     Only the latest analysis counts: the daily scan stores the same patterns again every day, while
     the training history is analyzed every 30 bars, so adding up analyses would not be comparable.
+    Failed patterns are left out, but an analysis that found only those still replaces the one before it.
     """
     columns = ["best_pattern_confidence", "best_pattern_direction", "num_active_patterns", "days_since_pattern"]
     defaults = pd.DataFrame([[0.0, 0.0, 0.0, float(PATTERN_MAX_AGE_DAYS)]] * len(dates), columns=columns)
@@ -167,15 +168,20 @@ def _pattern_features(dates: pd.Series, signals: list) -> pd.DataFrame:
         by_day.setdefault(signal.DetectedDate, []).append(signal)
     rows = []
     for day in sorted(by_day):
-        best = max(by_day[day], key=lambda s: (s.Confidence, s.PatternType))
+        live = [s for s in by_day[day] if (s.Status or "").lower() != "failed"]
+        if not live:
+            rows.append({"analyzed": pd.Timestamp(day), "best_pattern_confidence": 0.0, "best_pattern_direction": 0.0,
+                         "num_active_patterns": 0.0})
+            continue
+        best = max(live, key=lambda s: (s.Confidence, s.PatternType))
         rows.append({
             "analyzed": pd.Timestamp(day),
             "best_pattern_confidence": best.Confidence / 100.0,
             "best_pattern_direction": _DIRECTIONS.get(best.Direction, 0.0),
-            "num_active_patterns": float(len({s.PatternType for s in by_day[day]})),
+            "num_active_patterns": float(len({s.PatternType for s in live})),
         })
     merged = _latest_before(dates, pd.DataFrame(rows), "analyzed", PATTERN_MAX_AGE_DAYS)
-    merged["days_since_pattern"] = (merged["day"] - merged["analyzed"]).dt.days
+    merged["days_since_pattern"] = (merged["day"] - merged["analyzed"]).dt.days.where(merged["num_active_patterns"] > 0)
     return merged[columns].astype(float).fillna(defaults)
 
 

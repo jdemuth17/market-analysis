@@ -55,7 +55,6 @@ public class UserScanConfig
     // Enabled features
     public ReportCategory[] EnabledCategories { get; set; } = new[]
     {
-        ReportCategory.DayTrade,
         ReportCategory.SwingTrade,
         ReportCategory.ShortTermHold,
         ReportCategory.LongTermHold,

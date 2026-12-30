@@ -59,7 +59,7 @@ public class PythonServiceClient : IPythonServiceClient
 
     public async Task<TechnicalAnalysisResponseDto> RunFullTechnicalAnalysisAsync(
         string ticker, List<OHLCVBarDto> bars,
-        List<IndicatorType> indicators, List<PatternType> patterns, int lookbackDays = 120)
+        List<IndicatorType> indicators, List<PatternType> patterns, int lookbackDays = 190)
     {
         var payload = new
         {

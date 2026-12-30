@@ -87,7 +87,7 @@ All settings loaded via environment variables with `MA_` prefix (defined in `con
 - **`sentiment_analyzer.py`**: Calls Ollama (qwen3.5) or VADER. Preserves existing `SentimentResult` contract for .NET compatibility.
 - **`ai_report_generator.py`**: Assembles prompts from price/technical/fundamental/sentiment data. Calls Ollama (deepseek-v3.2) with structured output schema.
 - **`indicator_engine.py`**: Calculates RSI, MACD, moving averages. Provides technical data for analyst prompts.
-- **`pattern_detector.py`**: Detects chart patterns (triangles, head-and-shoulders, etc.). Feeds into analyst context.
+- **`pattern_detector.py`**: Detects swing-trade chart patterns (flags, triangles, head-and-shoulders, etc.) on daily bars, with the price where each breaks out or fails. Feeds scoring and analyst context. `tools/pattern_backtest.py` runs the same rules over past prices; rerun it before changing a rule or a weight in `TechnicalScorer.cs`.
 - **`yahoo_fetcher.py`**: Fetches price history, fundamentals. Primary data source for prompts.
 - **`news_scraper.py`**: Collects news headlines for sentiment analysis.
 - **`reddit_scraper.py`**: Scrapes Reddit mentions via PRAW for sentiment.

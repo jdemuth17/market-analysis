@@ -112,7 +112,10 @@ Be specific with price levels based on support/resistance and current price acti
         
         lines = []
         if patterns:
-            lines.append(f"Patterns: {', '.join([p.get('pattern_type', 'unknown') for p in patterns[:3]])}")
+            lines.append("Chart patterns:")
+            for p in patterns:
+                levels = ", ".join(f"{name} ${price:.2f}" for name, price in (p.get('key_levels') or {}).items())
+                lines.append(f"- {p.get('direction', '')} {p.get('pattern_type', 'unknown')}, {p.get('status', '')}: {levels}")
         
         if 'rsi_14' in indicators:
             lines.append(f"RSI(14): {indicators['rsi_14']:.1f}")

@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     backfill_indexes: list[str] = ["sp500", "nasdaq100"]
     backfill_price_period: str = "3y"
     backfill_batch_size: int = 50
-    backfill_technical_lookback: int = 120
+    backfill_technical_lookback: int = 190
 
     # Scoring
     min_composite_score: float = 30.0

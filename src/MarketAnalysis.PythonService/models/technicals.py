@@ -84,7 +84,7 @@ class PatternDetectionRequest(BaseModel):
     ticker: str
     bars: list[dict]  # OHLCV bars as dicts
     patterns: list[PatternType]
-    lookback_days: int = Field(default=120, description="Number of bars to look back for patterns")
+    lookback_days: int = Field(default=190, description="Number of bars to look back for patterns")
 
 
 class PatternDetectionResponse(BaseModel):
@@ -99,7 +99,7 @@ class FullTechnicalRequest(BaseModel):
     bars: list[dict]
     indicators: list[IndicatorType]
     patterns: list[PatternType]
-    lookback_days: int = 120
+    lookback_days: int = 190
 
 
 class FullTechnicalResponse(BaseModel):

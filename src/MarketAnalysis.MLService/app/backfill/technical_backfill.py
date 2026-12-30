@@ -56,7 +56,7 @@ async def _call_pattern_detection(
     http: aiohttp.ClientSession,
     ticker: str,
     bars: list[dict],
-    lookback_days: int = 120,
+    lookback_days: int = 190,
 ) -> list[dict]:
     """Call existing Python service for pattern detection."""
     url = f"{settings.python_service_url}/api/technicals/patterns"
@@ -132,7 +132,7 @@ async def run_technical_backfill(start_date: str):
                         limit=1000,
                     )
 
-                if len(prices) < 120:
+                if len(prices) < settings.backfill_technical_lookback:
                     logger.debug(f"{stock.Ticker}: insufficient price history ({len(prices)} days)")
                     continue
 

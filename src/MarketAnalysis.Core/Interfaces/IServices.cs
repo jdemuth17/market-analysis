@@ -10,7 +10,7 @@ public interface IPythonServiceClient
     Task<FetchFundamentalsResponseDto> FetchFundamentalsAsync(List<string> tickers);
     Task<TechnicalAnalysisResponseDto> RunFullTechnicalAnalysisAsync(
         string ticker, List<OHLCVBarDto> bars,
-        List<IndicatorType> indicators, List<PatternType> patterns, int lookbackDays = 120);
+        List<IndicatorType> indicators, List<PatternType> patterns, int lookbackDays = 190);
     Task<FullSentimentResponseDto> RunSentimentPipelineAsync(
         List<string> tickers, List<SentimentSource> sources, int maxItemsPerSource = 30, bool lowResourceMode = false);
     Task<FundamentalScoreDto> ScoreFundamentalsAsync(FundamentalDataDto data);

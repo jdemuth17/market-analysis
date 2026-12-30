@@ -259,7 +259,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                         {
                             Id = 1,
                             IsEnabled = true,
-                            LastRefreshedUtc = new DateTime(2026, 12, 22, 20, 58, 59, 156, DateTimeKind.Utc).AddTicks(7660),
+                            LastRefreshedUtc = new DateTime(2026, 12, 30, 16, 43, 0, 472, DateTimeKind.Utc).AddTicks(8230),
                             Name = "S&P 500",
                             Tickers = new string[0]
                         },
@@ -267,7 +267,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                         {
                             Id = 2,
                             IsEnabled = true,
-                            LastRefreshedUtc = new DateTime(2026, 12, 22, 20, 58, 59, 156, DateTimeKind.Utc).AddTicks(7668),
+                            LastRefreshedUtc = new DateTime(2026, 12, 30, 16, 43, 0, 472, DateTimeKind.Utc).AddTicks(8246),
                             Name = "NASDAQ 100",
                             Tickers = new string[0]
                         });
@@ -659,8 +659,8 @@ namespace MarketAnalysis.Infrastructure.Migrations
                         new
                         {
                             Id = 1,
-                            CreatedAtUtc = new DateTime(2026, 12, 22, 20, 58, 59, 156, DateTimeKind.Utc).AddTicks(7316),
-                            EnabledCategories = new[] { "DayTrade", "SwingTrade", "ShortTermHold", "LongTermHold" },
+                            CreatedAtUtc = new DateTime(2026, 12, 30, 16, 43, 0, 472, DateTimeKind.Utc).AddTicks(7686),
+                            EnabledCategories = new[] { "SwingTrade", "ShortTermHold", "LongTermHold" },
                             EnabledIndicators = new[] { "RSI14", "MACD", "SMA50", "SMA200", "BollingerBands", "ATR", "OBV" },
                             EnabledPatterns = new[] { "DoubleTop", "DoubleBottom", "HeadAndShoulders", "InverseHeadAndShoulders", "BullFlag", "BearFlag", "AscendingTriangle", "DescendingTriangle", "SymmetricalTriangle", "RisingWedge", "FallingWedge", "Pennant", "CupAndHandle" },
                             EnabledSentimentSources = new[] { "News", "Reddit", "StockTwits" },
@@ -676,7 +676,7 @@ namespace MarketAnalysis.Infrastructure.Migrations
                             PriceRangeMin = 5m,
                             SentimentWeight = 0.25,
                             TechnicalWeight = 0.40000000000000002,
-                            UpdatedAtUtc = new DateTime(2026, 12, 22, 20, 58, 59, 156, DateTimeKind.Utc).AddTicks(7316),
+                            UpdatedAtUtc = new DateTime(2026, 12, 30, 16, 43, 0, 472, DateTimeKind.Utc).AddTicks(7687),
                             UseMlScoring = false
                         });
                 });

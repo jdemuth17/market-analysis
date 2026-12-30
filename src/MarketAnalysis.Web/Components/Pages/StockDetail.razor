@@ -3,6 +3,7 @@
 @using ApexCharts
 @using System.Net.Http.Json
 @using MarketAnalysis.Core.DTOs
+@using MarketAnalysis.Core.Scoring
 @inject IStockRepository StockRepo
 @inject IPriceHistoryRepository PriceRepo
 @inject HttpClient Http
@@ -154,8 +155,8 @@ else if (_detail is not null)
                     {
                         @foreach (var p in _detail.RecentPatterns)
                         {
-                            <MudChip T="string" Color="@(p.Direction == "Bullish" ? MudBlazor.Color.Success : MudBlazor.Color.Error)" Size="MudBlazor.Size.Small" Class="mr-1 mb-1">
-                                @p.PatternType (@((p.Confidence / 100).ToString("P0")))
+                            <MudChip T="string" Color="@(p.Direction == "Bullish" ? MudBlazor.Color.Success : p.Direction == "Bearish" ? MudBlazor.Color.Error : MudBlazor.Color.Default)" Size="MudBlazor.Size.Small" Class="mr-1 mb-1">
+                                @p.PatternType, @p.Status@(p.KeyLevels.TryGetValue("breakout", out var level) ? $", breakout {level:C2}" : "")
                             </MudChip>
                         }
                     }
@@ -397,7 +398,7 @@ else
             }
             catch (Exception ex) { Snackbar.Add("Could not load indicators: " + ex.Message, Severity.Warning); }
 
-            var patternDtos = signals.Select(s => new DetectedPatternDto(
+            var patternDtos = TechnicalScorer.CurrentPatterns(signals, DateOnly.FromDateTime(DateTime.UtcNow)).Select(s => new DetectedPatternDto(
                 s.PatternType.ToString(), s.Direction.ToString(), s.Confidence,
                 s.StartDate, s.EndDate,
                 System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, double>>(s.KeyPriceLevels ?? "{}") ?? new(),
@@ -520,12 +521,20 @@ else
         
         foreach (var p in patterns.Take(2)) // Show top 2 active patterns
         {
-            if (p.KeyLevels.TryGetValue("neckline", out var neck))
+            if (p.KeyLevels.TryGetValue("breakout", out var breakout))
             {
                 _chartOptions.Annotations.Yaxis.Add(new AnnotationsYAxis {
-                    Y = (double)neck,
+                    Y = breakout,
                     BorderColor = "#2196f3",
-                    Label = new Label { Text = $"{p.PatternType} Neckline", Style = new Style { Background = "#2196f3" } }
+                    Label = new Label { Text = $"{p.PatternType} breakout", Style = new Style { Background = "#2196f3" } }
+                });
+            }
+            if (p.KeyLevels.TryGetValue("fail", out var fail))
+            {
+                _chartOptions.Annotations.Yaxis.Add(new AnnotationsYAxis {
+                    Y = fail,
+                    BorderColor = "#f44336",
+                    Label = new Label { Text = $"{p.PatternType} fails", Style = new Style { Background = "#f44336" } }
                 });
             }
             if (p.KeyLevels.TryGetValue("target", out var target))

@@ -88,6 +88,6 @@ class FeatureBuilder:
         kept = [s for s in signals if s.DetectedDate < last_bar]
         return kept + [
             SimpleNamespace(DetectedDate=last_bar, PatternType=s.PatternType,
-                            Direction=s.Direction, Confidence=s.Confidence)
+                            Direction=s.Direction, Confidence=s.Confidence, Status=s.Status)
             for s in signals if s.DetectedDate == latest
         ]

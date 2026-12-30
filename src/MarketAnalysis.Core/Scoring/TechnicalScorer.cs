@@ -23,6 +23,23 @@ public static class TechnicalScorer
     // Weight for a pattern whose status is not the one the category looks for.
     private const double OffStageWeight = 0.7;
 
+    /// <summary>
+    /// How much a pattern counts, from testing the detector on 2024-2026 prices of the S&amp;P 500 and
+    /// NASDAQ 100 (PythonService/tools/pattern_backtest.py). Most patterns did no better than the average
+    /// stock, so they only nudge the score. Rerun the test before raising a weight.
+    /// </summary>
+    private static double TrackRecord(TechnicalSignal signal) => signal.PatternType switch
+    {
+        // Stocks lagged by about 1.5% over the next 20 days while this was forming, in both halves of the test
+        PatternType.HeadAndShoulders when !IsConfirmed(signal) => 1.0,
+        // Did the opposite of what the textbook says after breaking out
+        PatternType.BearFlag or PatternType.AscendingTriangle => 0,
+        _ => 0.2,
+    };
+
+    private static bool IsConfirmed(TechnicalSignal signal) =>
+        string.Equals(signal.Status, "confirmed", StringComparison.OrdinalIgnoreCase);
+
     // Damps the score when there is little evidence: one pattern alone cannot reach 0 or 100.
     private const double Damping = 1.0;
 
@@ -56,7 +73,7 @@ public static class TechnicalScorer
     /// Patterns from the latest analysis only (each daily scan stores the same patterns again),
     /// recent, not failed, and at most one per pattern type.
     /// </summary>
-    private static List<TechnicalSignal> CurrentPatterns(IReadOnlyCollection<TechnicalSignal> signals, DateOnly asOf)
+    public static List<TechnicalSignal> CurrentPatterns(IReadOnlyCollection<TechnicalSignal> signals, DateOnly asOf)
     {
         var usable = signals.Where(s => s.DetectedDate <= asOf).ToList();
         if (usable.Count == 0) return new();
@@ -76,8 +93,8 @@ public static class TechnicalScorer
     /// <summary>0-1. Confidence is stored on the detector's 0-100 scale.</summary>
     private static double Evidence(ReportCategory category, TechnicalSignal signal)
     {
-        var confidence = Math.Clamp(signal.Confidence / 100.0, 0, 1);
-        var confirmed = string.Equals(signal.Status, "confirmed", StringComparison.OrdinalIgnoreCase);
+        var confidence = Math.Clamp(signal.Confidence / 100.0, 0, 1) * TrackRecord(signal);
+        var confirmed = IsConfirmed(signal);
         var onStage = category switch
         {
             ReportCategory.SwingTrade => !confirmed,   // about to break out

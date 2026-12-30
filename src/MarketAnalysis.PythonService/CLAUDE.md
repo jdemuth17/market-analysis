@@ -19,6 +19,7 @@ FastAPI service for market data fetching, sentiment analysis, technical indicato
 | `models/`     | Pydantic request/response schemas              | Adding API endpoints, modifying data contracts      |
 | `routers/`    | FastAPI route handlers by feature area         | Adding routes, understanding endpoint logic         |
 | `utils/`      | Helper functions, formatters, validators       | Reusing common logic, debugging utilities           |
+| `tools/`      | Pattern backtest on past prices                | Changing pattern rules or how much they count       |
 | `tests/`      | Unit and integration tests                     | Writing tests, debugging failures                   |
 
 ## Build
