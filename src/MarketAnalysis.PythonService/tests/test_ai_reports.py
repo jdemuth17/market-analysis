@@ -90,7 +90,7 @@ def test_model_sees_the_latest_30_days_whatever_order_they_arrive_in(news):
 
 
 def test_each_model_call_gets_its_own_headlines_newest_first(news):
-    news.side_effect = lambda ticker, max_items: [
+    news.side_effect = lambda ticker, *_: [
         _headline(f"{ticker} old story", date(2026, 1, 1)), _headline(f"{ticker} cuts forecast", date(2026, 1, 9))]
     ollama = FakeOllama(_answer(), _answer())
     _batch(ollama, _item("AAA"), _item("BBB"))

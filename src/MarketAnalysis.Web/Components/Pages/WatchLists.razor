@@ -3,6 +3,7 @@
 @inject IWatchListRepository WatchListRepo
 @inject IStockRepository StockRepo
 @inject ISnackbar Snackbar
+@inject IDailyEmailService DailyEmail
 
 <PageTitle>Watchlists - Market Analysis</PageTitle>
 
@@ -75,6 +76,31 @@
     </MudItem>
 
     <MudItem xs="12" md="4">
+        <MudCard Elevation="2" Class="mb-3">
+            <MudCardHeader>
+                <CardHeaderContent>
+                    <MudText Typo="Typo.h6">Daily email</MudText>
+                </CardHeaderContent>
+            </MudCardHeader>
+            <MudCardContent>
+                @if (DailyEmail.MissingSettings.Any())
+                {
+                    <MudText Typo="Typo.body2">
+                        Not set up yet. Missing: @string.Join(", ", DailyEmail.MissingSettings). See docs/daily-email.md.
+                    </MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2">Sent weekdays at 5:30 PM Eastern while this app is running.</MudText>
+                }
+            </MudCardContent>
+            <MudCardActions>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SendEmail"
+                           Disabled="_sendingEmail || DailyEmail.MissingSettings.Any()">
+                    @(_sendingEmail ? "Sending, this can take a minute or two" : "Send me one now")
+                </MudButton>
+            </MudCardActions>
+        </MudCard>
         <MudCard Elevation="2">
             <MudCardHeader>
                 <CardHeaderContent>
@@ -105,6 +131,21 @@
     private string _newTicker = "";
 
 
+
+    private bool _sendingEmail;
+
+    private async Task SendEmail()
+    {
+        _sendingEmail = true;
+        StateHasChanged();
+        try
+        {
+            var result = await DailyEmail.SendNowAsync();
+            Snackbar.Add(result.Message, result.Sent ? Severity.Success : Severity.Warning);
+        }
+        catch (Exception ex) { Snackbar.Add($"Email not sent: {ex.Message}", Severity.Error); }
+        finally { _sendingEmail = false; }
+    }
 
     protected override async Task OnInitializedAsync() => await LoadWatchLists();
 

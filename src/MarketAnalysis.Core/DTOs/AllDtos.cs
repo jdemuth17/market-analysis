@@ -117,6 +117,17 @@ public record TechnicalAnalysisResponseDto(
     string? Error = null
 );
 
+// --- Daily email DTOs ---
+
+public record MoveRequestDto(string Ticker, string Name, double ChangePct, double MarketChangePct, DateOnly Day, DateOnly PreviousDay);
+
+public record HeadlineDto(string Title, string? Url = null, DateOnly? Published = null);
+
+/// <summary>AiAnswered without a Reason means none of the headlines explains the move.</summary>
+public record MoveReasonDto(string Ticker, bool AiAnswered, string? Reason, HeadlineDto? Headline, List<HeadlineDto> Headlines);
+
+public record DailyEmailResult(bool Sent, string Message);
+
 // --- Sentiment DTOs ---
 
 public record SentimentResultDto(

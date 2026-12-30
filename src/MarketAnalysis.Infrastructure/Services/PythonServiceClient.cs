@@ -206,6 +206,13 @@ public class PythonServiceClient : IPythonServiceClient
         return (await resp.Content.ReadFromJsonAsync<TradeLevelDto>(JsonOpts))!;
     }
 
+    public async Task<List<MoveReasonDto>> ExplainMovesAsync(List<MoveRequestDto> moves)
+    {
+        var resp = await _http.PostAsJsonAsync("/api/ai-analysis/move-reasons", new { items = moves }, JsonOpts);
+        resp.EnsureSuccessStatusCode();
+        return (await resp.Content.ReadFromJsonAsync<List<MoveReasonDto>>(JsonOpts))!;
+    }
+
     public async Task<List<AiBatchReportItemDto>> GenerateBatchReportsAsync(List<AiAnalysisRequestDto> requests)
     {
         var payload = new

@@ -73,6 +73,9 @@ builder.Services.AddScoped<IReportGenerationService, ReportGenerationService>();
 builder.Services.AddScoped<IDailyScanService, DailyScanService>();
 builder.Services.AddScoped<IPredictionEvaluationService, PredictionEvaluationService>();
 builder.Services.AddScoped<IPickOutcomeService, PickOutcomeService>();
+builder.Services.Configure<DailyEmailOptions>(config.GetSection("DailyEmail"));
+builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
+builder.Services.AddScoped<IDailyEmailService, DailyEmailService>();
 
 // ----- ML Retraining Service (reuses ML Service HTTP client) -----
 builder.Services.AddHttpClient<IMLRetrainingService, MLRetrainingService>(client =>
@@ -164,6 +167,13 @@ RecurringJob.AddOrUpdate<IPickOutcomeService>(
     "daily-pick-outcomes",
     service => service.UpdateOutcomesAsync(CancellationToken.None),
     "30 19 * * 1-5",
+    new RecurringJobOptions { TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time") });
+
+// Watchlist email: 5:30 PM ET weekdays, before the scan so the two don't compete for the data service
+RecurringJob.AddOrUpdate<DailyEmailService>(
+    "daily-watchlist-email",
+    service => service.RunScheduledAsync(CancellationToken.None),
+    "30 17 * * 1-5",
     new RecurringJobOptions { TimeZone = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time") });
 
 app.MapRazorComponents<App>()

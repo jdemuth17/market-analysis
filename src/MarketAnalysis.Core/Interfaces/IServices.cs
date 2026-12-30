@@ -20,6 +20,7 @@ public interface IPythonServiceClient
     Task<AiAnalysisResponseDto> GenerateAiReportAsync(AiAnalysisRequestDto request);
     Task<TradeLevelDto> GenerateTradeLevelsAsync(AiAnalysisRequestDto request);
     Task<List<AiBatchReportItemDto>> GenerateBatchReportsAsync(List<AiAnalysisRequestDto> requests);
+    Task<List<MoveReasonDto>> ExplainMovesAsync(List<MoveRequestDto> moves);
 }
 
 /// <summary>Orchestrates data ingestion from Python service to database.</summary>
@@ -41,6 +42,19 @@ public interface IReportGenerationService
 public interface IDailyScanService
 {
     Task RunFullScanAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>Emails how the watchlist did today and why.</summary>
+public interface IDailyEmailService
+{
+    /// <summary>Settings still to fill in before an email can be sent; empty when ready.</summary>
+    IReadOnlyList<string> MissingSettings { get; }
+
+    /// <summary>The scheduled run: does nothing until it is set up, and skips days without trading.</summary>
+    Task RunScheduledAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Sends one for the latest trading day, whatever day or time it is.</summary>
+    Task<DTOs.DailyEmailResult> SendNowAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>HTTP client for communicating with the ML scoring service.</summary>

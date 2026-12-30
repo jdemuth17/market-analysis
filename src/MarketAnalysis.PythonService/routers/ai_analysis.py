@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from typing import Optional
 from models.ai_analysis import AnalystReportResponse, TradeLevelResponse
 from services.ai_report_generator import AiReportGenerator
+from services.move_explainer import MoveReason, MoveRequest, explain_move
 from services.news_scraper import NewsScraper
 from services.ollama_client import OllamaClient
 from models.sentiment import SentimentText
@@ -17,6 +18,7 @@ news_scraper = NewsScraper()
 
 NEWS_ITEMS = 20
 NEWS_TIMEOUT_SECONDS = 15
+MOVE_NEWS_ITEMS = 100  # feeds are not in date order and the move needs the last day or two
 
 
 class AiAnalysisRequest(BaseModel):
@@ -37,11 +39,11 @@ def get_ollama_client() -> OllamaClient:
     return app.state.ollama_client
 
 
-async def _fetch_headlines(ticker: str) -> list[SentimentText]:
+async def _fetch_headlines(ticker: str, items: int = NEWS_ITEMS, company: str = "") -> list[SentimentText]:
     """Recent headlines, or none: a news outage must not stop the report."""
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(news_scraper.fetch_news, ticker, NEWS_ITEMS), NEWS_TIMEOUT_SECONDS)
+            asyncio.to_thread(news_scraper.fetch_news, ticker, items, company), NEWS_TIMEOUT_SECONDS)
     except Exception as e:
         logger.warning(f"No headlines for the {ticker} report: {type(e).__name__}: {e}")
         return []
@@ -113,3 +115,22 @@ async def generate_batch_reports(request: BatchAiAnalysisRequest, ollama: Ollama
             })
     
     return results
+
+
+class MoveReasonsRequest(BaseModel):
+    items: list[MoveRequest]
+
+
+@router.post("/move-reasons")
+async def explain_moves(request: MoveReasonsRequest, ollama: OllamaClient = Depends(get_ollama_client)) -> list[MoveReason]:
+    """For each stock, the headline that explains today's move, if there is one."""
+    from config import get_settings
+    limit = get_settings().ai_batch_max
+    if len(request.items) > limit:
+        raise HTTPException(status_code=400, detail=f"Batch size {len(request.items)} exceeds maximum {limit}")
+
+    async def explain(move: MoveRequest) -> MoveReason:
+        company = move.name if move.name.upper() != move.ticker.upper() else ""
+        return await explain_move(ollama, move, await _fetch_headlines(move.ticker, MOVE_NEWS_ITEMS, company))
+
+    return list(await asyncio.gather(*(explain(move) for move in request.items)))

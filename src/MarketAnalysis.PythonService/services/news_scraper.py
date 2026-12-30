@@ -1,15 +1,32 @@
 """News headline scraper using Finnhub API and Google News RSS."""
 
+import re
 import requests
 import feedparser
 import logging
 from datetime import datetime, timedelta, date
 from typing import Optional
+from urllib.parse import quote_plus
 
 from models.sentiment import SentimentText, SentimentSource
 from config import get_settings
 
 logger = logging.getLogger(__name__)
+
+
+# Endings that headlines leave out: "Ford Motor Company", "Akamai Technologies, Inc."
+_NAME_ENDINGS = re.compile(
+    r"[\s,]+(incorporated|inc|corporation|corp|company|co|limited|ltd|plc|n\.?v|s\.?a|a\.?g|se|"
+    r"class [a-c]|the|\(the\)|&)\.?$", re.IGNORECASE)
+
+
+def recent_company_query(company: str, ticker: str) -> str:
+    """Google News search for the last three days, by company name and, if it is distinctive, by ticker."""
+    name = company.replace('"', " ").replace(".com", "").strip()
+    while (shorter := _NAME_ENDINGS.sub("", name).strip(" ,")) != name and shorter:
+        name = shorter
+    terms = f'("{name}" OR {ticker})' if len(ticker) >= 3 else f'"{name}"'
+    return quote_plus(f"{terms} stock when:3d")
 
 
 class NewsScraper:
@@ -18,8 +35,11 @@ class NewsScraper:
     def __init__(self):
         self.settings = get_settings()
 
-    def fetch_news(self, ticker: str, max_items: int = 30) -> list[SentimentText]:
-        """Fetch news headlines for a ticker from all available sources."""
+    def fetch_news(self, ticker: str, max_items: int = 30, company: str = "") -> list[SentimentText]:
+        """
+        Fetch news headlines for a ticker from all available sources. With a company name, Google is
+        searched for that name in the last few days: a ticker like F or ON finds other companies.
+        """
         results: list[SentimentText] = []
 
         # Finnhub
@@ -27,7 +47,7 @@ class NewsScraper:
         results.extend(finnhub_news)
 
         # Google News RSS
-        rss_news = self._fetch_google_news_rss(ticker, max_items // 2)
+        rss_news = self._fetch_google_news_rss(ticker, max_items // 2, company)
         results.extend(rss_news)
 
         # De-duplicate by headline text
@@ -90,10 +110,10 @@ class NewsScraper:
             logger.error(f"Finnhub error for {ticker}: {e}")
             return []
 
-    def _fetch_google_news_rss(self, ticker: str, max_items: int) -> list[SentimentText]:
+    def _fetch_google_news_rss(self, ticker: str, max_items: int, company: str = "") -> list[SentimentText]:
         """Fetch news from Google News RSS feed."""
         try:
-            query = f"{ticker}+stock"
+            query = recent_company_query(company, ticker) if company else f"{ticker}+stock"
             url = f"https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en"
 
             feed = feedparser.parse(url)
