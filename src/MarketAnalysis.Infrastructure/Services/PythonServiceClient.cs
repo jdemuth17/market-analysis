@@ -206,7 +206,7 @@ public class PythonServiceClient : IPythonServiceClient
         return (await resp.Content.ReadFromJsonAsync<TradeLevelDto>(JsonOpts))!;
     }
 
-    public async Task<List<AiAnalysisResponseDto>> GenerateBatchReportsAsync(List<AiAnalysisRequestDto> requests)
+    public async Task<List<AiBatchReportItemDto>> GenerateBatchReportsAsync(List<AiAnalysisRequestDto> requests)
     {
         var payload = new
         {
@@ -229,6 +229,6 @@ public class PythonServiceClient : IPythonServiceClient
         };
         var resp = await _http.PostAsJsonAsync("/api/ai-analysis/batch-reports", payload, JsonOpts);
         resp.EnsureSuccessStatusCode();
-        return (await resp.Content.ReadFromJsonAsync<List<AiAnalysisResponseDto>>(JsonOpts))!;
+        return (await resp.Content.ReadFromJsonAsync<List<AiBatchReportItemDto>>(JsonOpts))!;
     }
 }

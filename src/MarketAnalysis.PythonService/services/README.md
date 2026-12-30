@@ -43,9 +43,9 @@
 
 **Purpose**: Multi-step reasoning for comprehensive stock analysis with trade level suggestions.
 
-**Usage**: `ai_report_generator.py` sends price history (30 bars), technicals, fundamentals, sentiment to deepseek-v3.2.
+**Usage**: `ai_report_generator.py` sends price history (30 bars), technicals, fundamentals, sentiment and up to 10 recent news headlines to deepseek-v3.2.
 
-**Output**: `AnalystReportResponse` with summary, outlook, key_factors, risk_factors, recommendation, confidence, trade_levels.
+**Output**: `AnalystReportResponse` with summary, direction (bullish/bearish/neutral), outlook, key_factors, risk_factors, recommendation, confidence, trade_levels.
 
 **Context Window**: 32K. Prompts capped at 4K tokens (configurable via `MA_AI_MAX_PROMPT_TOKENS`) to leave room for output.
 

@@ -19,7 +19,7 @@ public interface IPythonServiceClient
     Task<bool> HealthCheckAsync();
     Task<AiAnalysisResponseDto> GenerateAiReportAsync(AiAnalysisRequestDto request);
     Task<TradeLevelDto> GenerateTradeLevelsAsync(AiAnalysisRequestDto request);
-    Task<List<AiAnalysisResponseDto>> GenerateBatchReportsAsync(List<AiAnalysisRequestDto> requests);
+    Task<List<AiBatchReportItemDto>> GenerateBatchReportsAsync(List<AiAnalysisRequestDto> requests);
 }
 
 /// <summary>Orchestrates data ingestion from Python service to database.</summary>

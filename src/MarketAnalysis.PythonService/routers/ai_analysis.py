@@ -5,11 +5,18 @@ from pydantic import BaseModel
 from typing import Optional
 from models.ai_analysis import AnalystReportResponse, TradeLevelResponse
 from services.ai_report_generator import AiReportGenerator
+from services.news_scraper import NewsScraper
 from services.ollama_client import OllamaClient
+from models.sentiment import SentimentText
+import asyncio
 import logging
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+news_scraper = NewsScraper()
+
+NEWS_ITEMS = 20
+NEWS_TIMEOUT_SECONDS = 15
 
 
 class AiAnalysisRequest(BaseModel):
@@ -30,12 +37,22 @@ def get_ollama_client() -> OllamaClient:
     return app.state.ollama_client
 
 
+async def _fetch_headlines(ticker: str) -> list[SentimentText]:
+    """Recent headlines, or none: a news outage must not stop the report."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.to_thread(news_scraper.fetch_news, ticker, NEWS_ITEMS), NEWS_TIMEOUT_SECONDS)
+    except Exception as e:
+        logger.warning(f"No headlines for the {ticker} report: {type(e).__name__}: {e}")
+        return []
+
+
 @router.post("/report")
 async def generate_report(request: AiAnalysisRequest, ollama: OllamaClient = Depends(get_ollama_client)) -> AnalystReportResponse:
     """Generate AI analyst report for a ticker."""
     try:
         generator = AiReportGenerator(ollama)
-        report = await generator.generate_report(request)
+        report = await generator.generate_report(request, await _fetch_headlines(request.ticker))
         return report
     except Exception as e:
         logger.error(f"Failed to generate AI report for {request.ticker}: {e}")
@@ -51,7 +68,7 @@ async def generate_trade_levels(request: AiAnalysisRequest, ollama: OllamaClient
     """Generate LLM-suggested trade levels for a ticker."""
     try:
         generator = AiReportGenerator(ollama)
-        report = await generator.generate_report(request)
+        report = await generator.generate_report(request, await _fetch_headlines(request.ticker))
         return report.trade_levels
     except Exception as e:
         logger.error(f"Failed to generate trade levels for {request.ticker}: {e}")
@@ -76,10 +93,11 @@ async def generate_batch_reports(request: BatchAiAnalysisRequest, ollama: Ollama
     
     generator = AiReportGenerator(ollama)
     results = []
+    all_headlines = await asyncio.gather(*(_fetch_headlines(item.ticker) for item in request.items))
     
-    for item in request.items:
+    for item, headlines in zip(request.items, all_headlines):
         try:
-            report = await generator.generate_report(item)
+            report = await generator.generate_report(item, headlines)
             results.append({
                 "ticker": item.ticker,
                 "success": True,

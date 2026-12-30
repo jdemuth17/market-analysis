@@ -387,12 +387,22 @@ public record TradeLevelDto(
 
 public record AiAnalysisResponseDto(
     string Summary,
+    string Direction, // "bullish", "bearish" or "neutral"
     string Outlook,
     string Recommendation,
     double Confidence,
     List<string> KeyFactors,
     List<string> RiskFactors,
     TradeLevelDto TradeLevels
+);
+
+/// <summary>One stock's result in a batch: the report in <c>Data</c>, or why there is none.</summary>
+public record AiBatchReportItemDto(
+    string Ticker,
+    bool Success,
+    AiAnalysisResponseDto? Data,
+    string? Error,
+    string? Message
 );
 
 public record PredictionHistoryDto(
